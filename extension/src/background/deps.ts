@@ -1,3 +1,4 @@
+import type { Badge } from "./badge.ts";
 /** Small interfaces for everything the background logic needs from the outside world. */
 
 export interface StorageAreaLike {
@@ -73,6 +74,8 @@ export interface Deps extends RestoreDeps {
   keepAlive(): void;
   /** Called when the loop starts or stops (main.ts creates or clears the restart alarm). */
   onLoopRunning(running: boolean): void;
+  /** Shows the toolbar badge and tooltip (main.ts calls chrome.action). Called only when the badge changes. */
+  setBadge?(badge: Badge): void | Promise<void>;
   /** Per-request timeout for bar calls; 2000 unless a test shortens it. */
   barTimeoutMs?: number;
 }

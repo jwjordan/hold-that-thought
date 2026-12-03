@@ -1,4 +1,5 @@
 import { defaultState, type CompanionState, type Request, type Response } from "../shared/types.ts";
+import { badgeOf, sameBadge, type Badge } from "./badge.ts";
 import { BarClient, normalizeAddress } from "./barClient.ts";
 import { captureFromTab } from "./capture.ts";
 import type { Deps } from "./deps.ts";
@@ -13,10 +14,11 @@ export class Background {
   readonly engine: SyncEngine;
   readonly loop: Loop;
   private readonly deps: Deps;
+  private shownBadge: Badge | null = null;
 
   constructor(deps: Deps) {
     this.deps = deps;
-    this.store = new Store(deps.storage, deps.now);
+    this.store = new Store(deps.storage, deps.now, (s) => this.showBadge(s));
     this.bar = new BarClient(deps.fetch, deps.barTimeoutMs ?? 2000);
     this.engine = new SyncEngine(deps, this.store, this.bar);
     this.loop = new Loop({
@@ -30,6 +32,28 @@ export class Background {
       onRunning: deps.onLoopRunning,
       log: deps.log,
     });
+  }
+
+  /** Shows the badge for the stored state; main.ts calls it when a worker starts. */
+  async refreshBadge(): Promise<void> {
+    try {
+      this.showBadge(await this.store.read());
+    } catch {
+      // Storage unreadable: leave the badge as it is.
+    }
+  }
+
+  private showBadge(s: CompanionState): void {
+    const set = this.deps.setBadge;
+    if (set === undefined) return;
+    const badge = badgeOf(s);
+    if (sameBadge(this.shownBadge, badge)) return;
+    this.shownBadge = badge;
+    try {
+      void Promise.resolve(set(badge)).catch(() => this.deps.log("badge update failed"));
+    } catch {
+      this.deps.log("badge update failed");
+    }
   }
 
   async handle(req: Request): Promise<Response> {

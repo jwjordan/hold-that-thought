@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Instructions for AI coding agents working on `Hold That Thought` (`app.jwjordan.hold_that_thought`), a JavaScript application for the BUSY Bar. See [README.md](./README.md) for the full build, packaging and manifest reference.
+Instructions for AI coding agents working on `Hold That Thought` (`app.jwjordan.hold_that_thought`), a JavaScript application for the BUSY Bar. [README.md](./README.md) has the build commands and the file layout; the [root README](../README.md) describes the app's behavior and the file protocol it shares with the Chrome companion.
 
 The app runs on the bar itself, in the firmware's embedded [JerryScript](https://compat-table.github.io/compat-table/es2016plus/#jerryscript3_0_0) runtime. It is not Node.js and not a browser.
 
@@ -30,7 +30,7 @@ That makes cleanup part of the app design, not an afterthought:
 - Keep the reason the app stays alive explicit: one listener or timer per thing the app is doing.
 - To quit, release everything: clear every timer, unbind every listener, and let outstanding fetches settle. There is no exit function — releasing the last handle is the exit.
 - Do the same cleanup on every path that ends a mode or the app, not only in the `back` handler.
-- Do not unbind the last handler from inside that handler's own callback: the process would stop while the callback is still running. Schedule it instead, as the template does with `setTimeout(unbind, 0)`.
+- Do not unbind the last handler from inside that handler's own callback: the process would stop while the callback is still running. Schedule it instead, as `src/io/runtime.ts` does with `setTimeout(unbind, 0)`.
 - `listen()` accepts one handler at a time and throws if a handler is already attached. Unbind the old one before attaching another.
 - Keep `main()` synchronous and start asynchronous work from it explicitly. Give every promise a rejection handler (`void work().catch(report)` or `try`/`catch`); an unhandled rejection must not be the only error path.
 - Do not keep the app open with a dummy long-running timer "just in case", and never busy-wait to stay alive.
@@ -72,7 +72,7 @@ The BUSY Bar is a small embedded device. The JavaScript runtime, the web server 
 - Every API call is an HTTP request handled by the device's web server. It costs CPU and memory on the bar and can be slow. Poll on human time scales (seconds or minutes), never per frame and never in a loop.
 - Keep at most one display request in flight. When one is still unanswered, skip or coalesce the next update rather than queueing it.
 - Do not retry immediately on failure. Use a bounded backoff, and stop retrying while the device reports that it is offline or still connecting.
-- Send only what changed. Elements are addressed by `id`, so update an element instead of redrawing the whole screen; clear removed ids once with `DisplayClear` instead of resending an empty frame.
+- Send only what changed. Elements are addressed by `id`, so update an element instead of redrawing the whole screen; clear removed ids once with `displayClear` instead of resending an empty frame.
 - Run timers only while something needs updating, and clear them when the app is idle. Do not use `setInterval(..., 0)` or a `while` loop as a wait.
 - Prefer coarse, aligned timers: redraw on the minute rather than every 100 ms, and refresh remote data every few minutes rather than every few seconds.
 - Package images, animations and sounds with the app instead of downloading them at runtime, and keep them small. Do not decode large files into memory.
@@ -81,20 +81,22 @@ When in doubt, choose the cheaper option: a slower refresh, fewer requests, less
 
 ## Display, input and settings
 
-- The screen is 72×16 pixels. Build a tree with `row`, `column` and `stack` from `@busy-app/busy-lib`, render it with `render()`, and send the elements with `device.DisplayDraw({ application_name: APP, priority: 50, elements })`. Use `manifest.id` as `APP`.
-- Give every element a stable `id`. The device replaces elements with the same id, so only changed elements need to be sent.
-- Remove elements that disappear with `device.DisplayClear({ application_name: APP, element_ids: [...] })`.
+- The bar has two displays: the front is 72×16 and faces the room, the rear is 160×80 and faces the owner. This app does not use the layout helpers (`row`, `column`, `stack`, `render()`). `src/ui/screens.ts` builds the element list for both displays from the core's view model, and `shared/device.ts` sends it with `displayDraw` from `@busy-app/busy-lib`, under `application_name` set to `manifest.id` and `PRIORITY` from `src/ui/theme.ts`.
+- Give every element a stable `id` (the ids are in `src/ui/theme.ts`). The device replaces elements with the same id, so only changed elements need to be sent.
+- Remove elements that disappear with `displayClear` (`clear()` in `shared/device.ts`), passing their `element_ids`.
 - `priority` is 1–100. Keep it at 50 unless the app deliberately needs to take the screen from another one.
+- The front never shows cue text, only a label from the settings.
 - Colors are `#RRGGBBAA`.
 - `listen("input", handler)` delivers `ok`, `start` and `back` with a `press`, `release`, `short`, `long` or `repeat` action, and `encoder` with a direction and a `delta` of `1` or `-1`. It returns an unbind function.
 - **Use `short` as the default button action, not `press`.** `short` fires once, after a normal press and release; `press` fires immediately on key down and is followed by `short` on release, so treating `press` as a tap reacts before the gesture is complete and can double-fire. Use `long` and `repeat` for hold gestures, and `press`/`release` only when the down and up edges matter.
-- Settings are described in `src/appmeta/settings.json`. Read them with `loadValues()` from `@shared/settings` and fall back to the defaults in code when it returns `null`; persist with `saveValues()`. Do not put secrets in settings files.
+- Settings are described in `src/appmeta/settings.json`. The app reads them once at start with `getSettings()` in `shared/device.ts` (the SDK's `appsSettingsGet`), and `src/io/settings.ts` validates them and falls back to its `DEFAULTS` on any failure. The app never writes settings. Keep the field ids, options and `version` in `settings.json` and `src/io/settings.ts` in step. Do not put secrets in settings files.
 
 ## Code rules
 
 - The runtime is not Node.js and not a browser: no `fs`, `path`, `process`, `document` or `window`. `console`, `fetch` with `Request`/`Response`/`Headers`/`URL`, timers, `localStorage`, `Date`, `JSON` and standard ECMAScript are available.
-- `localStorage` persists small values per app, but every `setItem` rewrites the whole store to flash. Keep values small and writes rare; use `@shared/settings` for user-visible settings.
-- `src/` is the app and the only folder the build scans. `shared/` holds app-level helpers imported as `@shared/*`. The entry point must stay named `main.ts` or `main.js`.
+- `localStorage` persists small values per app, but every `setItem` rewrites the whole store to flash. Keep values small and writes rare; user-visible settings belong in `src/appmeta/settings.json`, not in `localStorage`.
+- `src/` is the app and the only folder the build scans. `shared/` holds app-level helpers imported as `@shared/*` or by relative path. `shared/protocol.ts` is also imported by the Chrome companion in `../extension`, so it must stay free of imports and platform APIs. The entry point must stay named `main.ts` or `main.js`.
+- `src/core/` is pure: no device calls, timers or clock reads. Everything that touches the device comes in through `RuntimeDeps` in `src/io/runtime.ts`, so the tests in `test/` run on Node with fakes.
 - TypeScript is strict when the app is written in `.ts`; run `npm run typecheck`. The entry point may be plain JavaScript (`src/main.js`) instead.
 - Third-party packages must run in this runtime: no Node built-ins and no DOM. Prefer `@busy-app/busy-lib` and the existing `@shared/*` helpers over adding dependencies.
 - Never edit `dist/`; it is generated by `npm run build`.
@@ -104,7 +106,7 @@ When in doubt, choose the cheaper option: a slower refresh, fewer requests, less
 
 ## Before finishing
 
-Run `npm run typecheck` and `npm run build`, then check:
+Run `npm test`, `npm run typecheck` and `npm run build`, then check:
 
 - [ ] The app quits cleanly when `back` (or the app's quit action) is used: no timer or listener outlives it.
 - [ ] No path leaks an interval, timeout or listener; errors do not leave timers running.

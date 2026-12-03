@@ -61,6 +61,11 @@ const deps: Deps = {
     clearInterval: (h) => clearInterval(h as ReturnType<typeof setInterval>),
   },
   keepAlive: () => void chrome.runtime.getPlatformInfo(),
+  setBadge: async ({ text, color, title }) => {
+    await chrome.action.setBadgeText({ text });
+    await chrome.action.setBadgeBackgroundColor({ color });
+    await chrome.action.setTitle({ title });
+  },
   onLoopRunning: (running) => {
     if (running) void chrome.alarms.create(ALARM, { periodInMinutes: 0.5 });
     else void chrome.alarms.clear(ALARM);
@@ -89,6 +94,8 @@ chrome.runtime.onStartup.addListener(() => {
 chrome.runtime.onInstalled.addListener(() => {
   void freshSessionId().finally(() => bg.loop.kick());
 });
+
+void bg.refreshBadge();
 
 // A worker woken for any event resumes the loop if a thought is held (one storage read when nothing is).
 bg.loop.kick();

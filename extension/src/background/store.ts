@@ -16,10 +16,12 @@ export class Store {
   private readonly area: StorageAreaLike;
   private readonly now: () => number;
   private chain: Promise<unknown> = Promise.resolve();
+  private readonly onChange: ((s: CompanionState) => void) | null;
 
-  constructor(area: StorageAreaLike, now: () => number) {
+  constructor(area: StorageAreaLike, now: () => number, onChange?: (s: CompanionState) => void) {
     this.area = area;
     this.now = now;
+    this.onChange = onChange ?? null;
   }
 
   async read(): Promise<CompanionState> {
@@ -34,6 +36,7 @@ export class Store {
       const next = fn(s);
       if (next === null) return s;
       await this.area.set({ [STATE_KEY]: next });
+      this.onChange?.(next);
       return next;
     };
     const result = this.chain.then(run, run);

@@ -1,0 +1,137 @@
+# Hold That Thought
+
+Someone says "got a second?" in the middle of your work. Ten minutes later the document is easy to find, but the thought you were holding is gone. Hold That Thought is an app for the [BUSY Bar](https://busy.app) that keeps the thought for you.
+
+<!-- Screenshots go here: front and rear displays in each state, and the companion popup. -->
+
+## What it does
+
+**On the bar alone.** Pick what you are working on with the wheel. When you are interrupted, press Start: the front display shows a label such as IN CHAT to the room, and the rear display shows you what you were doing and how long you have been away. When you are back, press Start again. The bar welcomes you back and adds the interruption to today's count.
+
+**With the Chrome companion.** A keyboard shortcut in Chrome saves the sentence you selected (or the page title when nothing is selected) and remembers the tab. The cue appears on the rear display. When you are back, press Start on the bar and Chrome brings that tab to the front.
+
+The companion is optional. The bar app works without it, and the companion keeps the thought in Chrome when the bar is unplugged or the app is closed.
+
+## The bar's states
+
+| State | Front (72x16, faces the room) | Rear (160x80, faces you) | Start |
+|---|---|---|---|
+| Ready | The idle label in green (default FOCUS), or blank | READY, the selected activity, "Turn the wheel to change", today's count and minutes | Holds a thought: "Back to: " and the selected activity |
+| Held | The held label in amber (default IN CHAT) | HELD and the minutes away, the cue (with a page marker such as 1/2 when it is long), and "Press START when you are back" or, for a cue from the companion, "Press START to reopen" | On the bar alone: ends the hold and counts it. With the companion: asks Chrome to reopen the tab |
+| Reopening | The held label | The cue and "Reopening..." | Nothing; the request is already on its way |
+| Retry | The held label | STILL HELD and the minutes away, the cue, "Press START to retry" | Asks Chrome again |
+| Reopened | The idle label | REOPENED (companion) or WELCOME BACK (bar alone), the cue, the time away | Returns to Ready; otherwise this lasts three seconds |
+
+The bar shows Retry when Chrome has not answered within six seconds, or when it answered that it could not bring the tab back. The bar shows REOPENED only after Chrome confirms the tab is in front. The front never shows the cue.
+
+## Controls
+
+- **Wheel (turn):** in Ready, pick the activity; while a thought is held, scroll through a long cue.
+- **Start:** see the table above.
+- **Wheel (long press):** forget the held thought. It is not counted. If it came from the companion, Chrome forgets it too.
+- **Back:** close the app. A held thought is saved on the bar and is there when you open the app again, with the time away still counting.
+
+## Install the bar app
+
+From the BUSY Bar Apps Catalog, or from source with the bar connected over USB:
+
+```sh
+cd bar
+npm ci && npm run build && npm run app:install
+```
+
+The settings screen has the held label (IN CHAT, BUSY, ONE SEC or BACK SOON), the idle label (FOCUS, FREE, HELLO or Off) and four activity names of up to 20 characters.
+
+## Install the companion
+
+1. Download `hold-that-thought-extension-<version>.zip` from this repository's [Releases page](https://github.com/jwjordan/hold-that-thought/releases) and unzip it into a folder you will keep.
+2. Open `chrome://extensions`, turn on Developer mode, choose Load unpacked and select that folder.
+3. Check the shortcut at `chrome://extensions/shortcuts`. The default is Alt+Shift+H (Option+Shift+H on a Mac). If another extension already uses it, Chrome leaves it unassigned and the popup links to that page.
+
+To hold a thought, select a sentence on a web page (or select nothing to use the page title) and press the shortcut, or click the toolbar button and choose Hold this page. The companion works on http and https pages only, never in incognito windows, and never reads a password field. The popup shows the cue and how long ago you saved it, with Reopen and Forget buttons. If you capture again while a thought is held, the popup asks whether to keep the first or replace it.
+
+### Connecting over USB
+
+Nothing to set. Over the USB cable the bar answers at `http://10.0.4.20`, which is the companion's default address.
+
+### Connecting over Wi-Fi
+
+Turn on HTTP access in the bar's web interface and note its address and password. In the companion's popup, open Bar connection, enter the address (for example `192.168.1.20`) and the password, and choose Save. Chrome asks once for permission to reach that address. Test connection checks that the bar answers.
+
+## How the two sides talk
+
+The companion and the app share two JSON files in the app's data folder on the bar, `/ext/apps_data/js_apps/app.jwjordan.hold_that_thought/`. The companion writes them through the bar's HTTP storage API; the app sees the same folder as `/ext/data/`.
+
+- `inbox.json` is written only by the companion: the held thought and the answer to the last resume request.
+- `outbox.json` is written only by the app: what it has read, what it holds and any resume request.
+- Every write replaces the whole file with a complete snapshot, so a repeated or late write does no harm, and a half-written file is ignored and read again on the next poll.
+- Pressing Start writes a `resume` with a new `requestId`. The companion tries to bring the tab forward, then answers with a `result` for that `requestId`: `reopened`, together with `thought: null`, or `retry`.
+- The app reads `inbox.json` every two seconds, and every second while it waits for an answer or for a minute after a change.
+
+```ts
+// inbox.json
+{ v: 1, seq: number,
+  thought: { id: string, capturedAt: number, cue: string } | null,
+  result: { thoughtId: string, requestId: string, outcome: "reopened" | "retry" } | null }
+
+// outbox.json
+{ v: 1, seq: number, app: string, seenSeq: number, heldId: string | null,
+  resume: { thoughtId: string, requestId: string, at: number } | null }
+```
+
+Ids are 1 to 40 letters, digits, `_` or `-`. Times are Unix milliseconds. The cue is up to 240 printable ASCII characters. The definition, with the parsers both sides use, is in [`bar/shared/protocol.ts`](bar/shared/protocol.ts).
+
+## Script it yourself
+
+Any program that can make an HTTP request can hold a thought. With the app open on a bar connected over USB:
+
+```sh
+curl -X POST \
+  -H "Content-Type: application/octet-stream" \
+  --data-binary "{\"v\":1,\"seq\":1,\"thought\":{\"id\":\"script-1\",\"capturedAt\":$(date +%s)000,\"cue\":\"Reply to Sam about the Q3 numbers\"},\"result\":null}" \
+  "http://10.0.4.20/api/storage/write?path=/ext/apps_data/js_apps/app.jwjordan.hold_that_thought/inbox.json"
+```
+
+Over Wi-Fi, use the bar's address and add `-H "X-API-Token: <password>"`. Write the same document with `"thought":null` and a higher `seq` to clear the thought. Without a program to answer the `resume` request, pressing Start on the bar ends in Retry; to finish the hold, read `outbox.json` with `GET /api/storage/read?path=...` and answer with `"result":{"thoughtId":"script-1","requestId":"<from outbox>","outcome":"reopened"}` and `"thought":null`. The endpoints and paths are the ones the companion uses in [`extension/src/background/barClient.ts`](extension/src/background/barClient.ts); this example has not been run against a bar.
+
+## Privacy
+
+The bar receives the cue text, the capture time and an id. It never receives the page address, the page title or your browsing history; those stay in Chrome's local storage so the companion can bring the tab back. The companion talks only to the bar's address and sends nothing to the internet. The bar app talks only to the bar's own API. When you resume or forget a thought, the app deletes the cue from its saved state and the companion replaces the inbox with one that holds no thought.
+
+## Development
+
+```
+bar/                 the BUSY Bar app (the folder the catalog builds)
+  src/main.ts        entry point: wires the runtime to the device
+  src/core/          the state machine, with no device calls
+  src/ui/            the words and layout of the front and rear displays
+  src/io/            runtime, inbox polling, outbox writing, drawing, settings
+  src/appmeta/       manifest.json, settings.json, icons
+  shared/            protocol.ts (shared with the companion), ASCII folding, dates, device calls
+  test/              unit tests
+extension/           the Chrome companion (Manifest V3)
+  src/background/    capture, restore, the sync loop, the bar client
+  src/popup/         the toolbar popup
+  scripts/           build, zip and icon scripts
+  test/              unit tests and contract tests of the file exchange
+tools/bar-icons.ts   draws the bar app's catalog icons
+```
+
+Both folders need Node 24 and have their own lock file. In each folder:
+
+```sh
+npm ci
+npm test             # node --test
+npm run typecheck    # tsc
+npm run build        # bar: busy-cli build into dist/; extension: dist/ ready to load unpacked
+```
+
+In `extension/`, `npm run zip` builds and writes the release zip. From the repository root, `node tools/bar-icons.ts` redraws the bar icons. CI runs the test, typecheck and build commands for both folders on every push and pull request.
+
+## Status
+
+As of December 2026: the unit and contract tests pass on Node 24. The app has not yet been run on a BUSY Bar or on the BUSY Bar Emulator.
+
+## License
+
+[MIT](LICENSE)
