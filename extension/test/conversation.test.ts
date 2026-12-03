@@ -468,3 +468,40 @@ test("Save with a thought held delivers the thought to the new address", async (
   await w.bg.engine.round();
   assert.ok(other.files.get(INBOX_PATH)?.includes(id));
 });
+
+test("Forget while unreachable, then Save another address: the pending clear never reaches the new bar", async () => {
+  const w = makeWorld();
+  openPage(w);
+  await captureAndSync(w);
+  w.bar.online = false;
+  await w.bg.handle({ type: "forget" });
+  await w.bg.engine.round();
+  assert.equal(w.storage.state().inboxDirty, true);
+  const other = new FakeBar("http://192.168.7.9:8080");
+  w.deps.fetch = other.fetch;
+  w.restartWorker();
+  w.origins.add("http://192.168.7.9/*");
+  const set = await w.bg.handle({ type: "setBar", address: "192.168.7.9:8080", password: "pw" });
+  assert.equal(set.ok, true);
+  assert.equal(set.state.inboxDirty, false);
+  await w.bg.engine.round();
+  await w.bg.engine.round();
+  assert.equal(other.inboxWrites.length, 0);
+  assert.equal(other.requests.filter((r) => r.method === "POST").length, 0);
+});
+
+test("Forget while unreachable, then Save the same address with a new password: the clear is delivered", async () => {
+  const w = makeWorld();
+  openPage(w);
+  await captureAndSync(w);
+  w.bar.online = false;
+  await w.bg.handle({ type: "forget" });
+  await w.bg.engine.round();
+  const set = await w.bg.handle({ type: "setBar", address: "10.0.4.20", password: "new" });
+  assert.equal(set.ok, true);
+  assert.equal(set.state.inboxDirty, true);
+  w.bar.online = true;
+  await settle(w, 2);
+  assert.equal(inbox(w)!.thought, null);
+  assert.equal(w.storage.state().inboxDirty, false);
+});

@@ -21,6 +21,8 @@ const MAP: Record<string, string> = {
   "\u00fe": "th", "\u00de": "Th", "\u0111": "d", "\u0110": "D", "\u0131": "i", "\u0127": "h", "\u0126": "H",
   // double and single angle quotation marks
   "\u00ab": '"', "\u00bb": '"', "\u2039": "'", "\u203a": "'",
+  // micro sign; fraction slash (so a vulgar fraction such as one half reads 1/2 after decomposition)
+  "\u00b5": "u", "\u2044": "/",
 };
 
 /** Adds `lower` (letters from `first` on, in code point order) and their capitals (`capitalOffset` below). */
@@ -54,22 +56,47 @@ addLetters(0x3b1, [
   "r", "s", "s", "t", "y", "f", "ch", "ps", "o",
 ], 0x20, [0x3c2]);
 
-/** Replaces every character the map knows. */
+/**
+ * Replaces every character the map knows. An upper-case Cyrillic or Greek letter whose transliteration has more
+ * than one letter is written all in capitals when the next character is an upper-case letter, or when no letter
+ * follows and the previous character is an upper-case letter (so a word in capitals stays in capitals).
+ */
 function mapKnown(text: string): string {
-  return text.replace(/[^\x00-\x7f]/g, (c) => {
+  return text.replace(/[^\x00-\x7f]/g, (c, at: number) => {
     const m = MAP[c];
-    return m === undefined ? c : m;
+    if (m === undefined) return c;
+    if (m.length > 1 && /[\u0370-\u03ff\u0400-\u04ff]/.test(c) && /\p{Lu}/u.test(c)) {
+      const next = text.charAt(at + 1);
+      const prev = text.charAt(at - 1);
+      if (/\p{Lu}/u.test(next) || (!/\p{L}/u.test(next) && /\p{Lu}/u.test(prev))) return m.toUpperCase();
+    }
+    return m;
   });
+}
+
+// Dropped before anything else: soft hyphen (U+00AD); zero-width and directional marks (U+200B-U+200F,
+// U+202A-U+202E); word joiner and invisible operators (U+2060-U+2064); variation selectors (U+FE00-U+FE0F); the BOM
+// (U+FEFF); emoji skin-tone modifiers (U+1F3FB-U+1F3FF, written as surrogate pairs).
+const DROP = /[\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufe00-\ufe0f\ufeff]|\ud83c[\udffb-\udfff]/g;
+
+/** A run of "?" (one emoji sequence, or several characters the bar's fonts cannot show) becomes one "?". */
+function collapseUnknown(text: string): string {
+  return text.replace(/\?{2,}/g, "?");
 }
 
 /** Folds text to printable ASCII for the bar's bitmap fonts, keeping it readable. */
 export function foldToAscii(input: string): string {
+  return collapseUnknown(foldEach(input));
+}
+
+/** foldToAscii before a run of "?" is collapsed: one "?" for each character the bar cannot show. */
+function foldEach(input: string): string {
   // Compose first, so decomposed input (Cyrillic i + breve) is the same letter as precomposed input (short i). Then
   // map, while letters such as short i, io and yi and characters such as U+2033 double prime are still whole: their
   // decomposition is worse than their mapping. Then decompose (U+FE58 small em dash becomes U+2014; other accented
   // letters become a base letter and marks), drop the combining diacritical marks U+0300-U+036F, and map again for
   // what decomposition produced (a Cyrillic or Greek base letter, U+2014).
-  const decomposed = mapKnown(input.normalize("NFC"))
+  const decomposed = mapKnown(input.replace(DROP, "").normalize("NFC"))
     .normalize("NFKD")
     .replace(/[\u0300-\u036f]/g, "");
   const mapped = mapKnown(decomposed);
@@ -97,8 +124,9 @@ export function prepareCue(input: string): string {
     cut += ch;
     n++;
   }
-  const cue = sanitizeCue(foldToAscii(cut));
+  // The share of "?" is judged before runs of "?" are collapsed, so a line in another script still counts as such.
+  const cue = sanitizeCue(foldEach(cut));
   const visible = cue.replace(/ /g, "");
   const unknown = visible.replace(/[^?]/g, "").length;
-  return unknown * 2 > visible.length ? "" : cue;
+  return unknown * 2 > visible.length ? "" : collapseUnknown(cue);
 }

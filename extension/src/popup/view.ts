@@ -121,10 +121,20 @@ export function addressHost(raw: string): string {
   return address === null ? "" : new URL(address).hostname;
 }
 
-/** The password field: its text, and whether the popup (not the user) emptied it. */
+/** The origin (scheme, host and port) an address field names, or "" when it is not an address. */
+export function addressOrigin(raw: string): string {
+  const address = normalizeAddress(raw);
+  return address === null ? "" : new URL(address).origin;
+}
+
+/**
+ * The password field: its text, whether the popup (not the user) emptied it, and whether the user has typed in it
+ * since the form last filled it.
+ */
 export interface PasswordField {
   value: string;
   autoCleared: boolean;
+  touched: boolean;
 }
 
 /** The saved bar connection the form starts from. */
@@ -134,23 +144,25 @@ export interface SavedBar {
 }
 
 /**
- * The password field after the address field changes. The saved password never follows the address to another
- * host: while the field still holds it, the field is emptied. A password the user typed is left alone. Back on the
- * saved host, an empty field gets the saved password again.
+ * The password field after the address field changes. On another origin than the saved one (scheme, host and
+ * port), a field the user has not typed in is emptied, so the saved password never follows the address. Back on the
+ * saved origin, a field the popup emptied and the user has not typed in since gets the saved password again. In
+ * every other case the field stays as it is: a field the user emptied stays empty, a password the user typed stays.
  */
 export function passwordAfterAddressChange(saved: SavedBar, address: string, field: PasswordField): PasswordField {
-  const savedHost = addressHost(saved.address);
-  const host = addressHost(address);
-  if (host === savedHost) return field.value === "" ? { value: saved.password, autoCleared: false } : field;
-  if (saved.password !== "" && field.value === saved.password) return { value: "", autoCleared: true };
+  const same = addressOrigin(address) === addressOrigin(saved.address);
+  if (!same && !field.touched) return { value: "", autoCleared: true, touched: false };
+  if (same && field.autoCleared && !field.touched) return { value: saved.password, autoCleared: false, touched: false };
   return field;
 }
 
 /**
- * The password Save stores. An empty field replaces a saved password for the same host only when the user emptied
- * it; a field the popup emptied keeps the saved password.
+ * The password Save stores. For the saved origin, an empty field that the popup emptied and the user has not typed
+ * in saves the saved password; otherwise Save stores what is in the field.
  */
 export function passwordToSave(saved: SavedBar, address: string, field: PasswordField): string {
-  if (field.value === "" && field.autoCleared && addressHost(address) === addressHost(saved.address)) return saved.password;
+  if (field.value === "" && field.autoCleared && !field.touched && addressOrigin(address) === addressOrigin(saved.address)) {
+    return saved.password;
+  }
   return field.value;
 }

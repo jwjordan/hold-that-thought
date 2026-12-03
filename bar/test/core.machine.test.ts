@@ -690,3 +690,15 @@ test("a first document after Start in this run is the answer to that press: REOP
   assert.equal(after.stats.count, 1);
   assert.equal(after.banner?.cue, thoughtA.cue);
 });
+
+test("a first document with a stale result from an earlier run, while this run's request is pending: silent, not counted", () => {
+  const saved = toPersisted(run([[T0, inbox(4, thoughtA)]]).state);
+  const r = run([[T0 + MIN, { type: "boot", saved, inbox: null }], [T0 + MIN + 1000, START]]);
+  assert.equal(r.state.mode, "resuming");
+  const stale = { thoughtId: "tA", requestId: "earlier-run", outcome: "reopened" as const };
+  const late: BarEvent = { type: "inbox", doc: { v: 1, seq: 5, thought: null, result: stale }, first: true };
+  const after = run([[T0 + MIN + 2000, late]], { state: r.state }).state;
+  assert.equal(after.mode, "ready");
+  assert.equal(after.banner, null);
+  assert.equal(after.stats.count, 0);
+});

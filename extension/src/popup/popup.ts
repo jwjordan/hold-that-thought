@@ -27,6 +27,8 @@ let shortcut: string | undefined;
 let formFilled = false;
 /** True while the password field is empty because the popup emptied it, not the user. */
 let autoCleared = false;
+/** True once the user has typed in the password field since the form last filled it. */
+let touched = false;
 
 async function send(req: Request): Promise<Response | null> {
   try {
@@ -92,6 +94,7 @@ function render(): void {
   if (!formFilled) {
     el<HTMLInputElement>("address").value = lastState.bar.address;
     el<HTMLInputElement>("password").value = lastState.bar.password;
+    touched = false;
     formFilled = true;
   }
 }
@@ -121,17 +124,19 @@ el("set-shortcut").addEventListener("click", (event) => {
 
 const barMessage = (text: string): void => setText("bar-message", text);
 
-const passwordField = () => ({ value: el<HTMLInputElement>("password").value, autoCleared });
+const passwordField = () => ({ value: el<HTMLInputElement>("password").value, autoCleared, touched });
 
 el<HTMLInputElement>("address").addEventListener("change", () => {
   if (lastState === null) return;
   const next = passwordAfterAddressChange(lastState.bar, el<HTMLInputElement>("address").value, passwordField());
   el<HTMLInputElement>("password").value = next.value;
   autoCleared = next.autoCleared;
+  touched = next.touched;
 });
 
 el<HTMLInputElement>("password").addEventListener("input", () => {
   autoCleared = false;
+  touched = true;
 });
 
 el<HTMLFormElement>("bar-form").addEventListener("submit", (event) => {
@@ -164,6 +169,7 @@ el<HTMLFormElement>("bar-form").addEventListener("submit", (event) => {
       el<HTMLInputElement>("address").value = res.state.bar.address;
       el<HTMLInputElement>("password").value = res.state.bar.password;
       autoCleared = false;
+      touched = false;
       barMessage("Saved.");
     } else {
       barMessage(res.error);
@@ -178,6 +184,11 @@ el<HTMLButtonElement>("test").addEventListener("click", () => {
     const res = await send({ type: "testBar" });
     if (res === null) return;
     barMessage(res.ok ? testText(res.state.link.status) : res.error);
+    if (!res.ok) {
+      // The answer is shown under the button; keep it out of the notices area.
+      lastError = null;
+      render();
+    }
   });
 });
 

@@ -78,6 +78,11 @@ test("the address-as-title rule: each row is a title, a tab URL and whether the 
     ["example.com#top", "http://example.com/#top", true],
     ["  docs.example.org/a  ", "http://docs.example.org/a", true],
     ["192.168.1.20:3000", "http://192.168.1.20:3000/", true],
+    ["example.com:443/x", "http://example.com:443/x", true],
+    ["https://example.com:80/x", "https://example.com:80/x", true],
+    // A title that is a URL with no whitespace is an address whatever its host.
+    ["https://other.example/secret?token=abc", "https://example.com/", true],
+    ["ftp://elsewhere.example/", "https://example.com/", true],
     // Titles, on a matching host.
     ["Amazon.com: Kettle : Kitchen", "https://www.amazon.com/kettle", false],
     ["Booking.com | Official site", "https://www.booking.com/", false],
@@ -94,7 +99,6 @@ test("the address-as-title rule: each row is a title, a tab URL and whether the 
     ["grafana", "http://grafana:3000/", false],
     // Titles on another host or written as a name.
     ["example.org/a", "https://example.com/a", false],
-    ["ftp://elsewhere.example/", "https://example.com/", false],
     ["Example.COM?q=1", "https://example.com/?q=1", false],
     ["BÜCHER.de", "https://xn--bcher-kva.de/", false],
     ["Bücher kaufen", "https://xn--bcher-kva.de/", false],

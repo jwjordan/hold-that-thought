@@ -156,24 +156,74 @@ test("the popup says the password is sent unencrypted", () => {
 });
 
 const saved = { address: "http://192.168.1.20", password: "secret" };
-const field = (value: string, autoCleared = false) => ({ value, autoCleared });
+const field = (value: string, autoCleared = false, touched = false) => ({ value, autoCleared, touched });
+const typed = (value: string) => field(value, false, true);
 
-test("password field: another host empties the saved password; a typed password stays", () => {
+test("password field: another origin empties an untouched field; a field the user typed in stays", () => {
   assert.deepEqual(passwordAfterAddressChange(saved, "192.168.1.21", field("secret")), field("", true));
-  assert.deepEqual(passwordAfterAddressChange(saved, "192.168.1.21", field("typed")), field("typed"));
-  assert.deepEqual(passwordAfterAddressChange(saved, "192.168.1.21", field("")), field(""));
-  assert.deepEqual(passwordAfterAddressChange(saved, "http://192.168.1.20:8080/", field("secret")), field("secret"), "same host");
+  assert.deepEqual(passwordAfterAddressChange(saved, "192.168.1.21", typed("typed")), typed("typed"));
+  assert.deepEqual(passwordAfterAddressChange(saved, "192.168.1.21", typed("")), typed(""), "the user emptied it");
+  assert.deepEqual(passwordAfterAddressChange(saved, "192.168.1.21", field("")), field("", true));
+  assert.deepEqual(passwordAfterAddressChange(saved, "http://192.168.1.20:8080/", field("secret")), field("", true), "another port");
+  assert.deepEqual(passwordAfterAddressChange(saved, "https://192.168.1.20", field("secret")), field("", true), "another scheme");
+  assert.deepEqual(passwordAfterAddressChange(saved, "http://192.168.1.20/", field("secret")), field("secret"), "same origin");
+  assert.deepEqual(passwordAfterAddressChange(saved, "192.168.1.21", typed("secret")), typed("secret"), "typed, equal to the saved one");
 });
 
-test("password field: back on the saved host, an empty field gets the saved password again", () => {
+test("password field: back on the saved origin, a field the popup emptied gets the saved password again", () => {
   assert.deepEqual(passwordAfterAddressChange(saved, "192.168.1.20", field("", true)), field("secret"));
-  assert.deepEqual(passwordAfterAddressChange(saved, "192.168.1.20", field("")), field("secret"));
-  assert.deepEqual(passwordAfterAddressChange(saved, "192.168.1.20", field("typed")), field("typed"));
+  assert.deepEqual(passwordAfterAddressChange(saved, "192.168.1.20", field("")), field(""), "not emptied by the popup");
+  assert.deepEqual(passwordAfterAddressChange(saved, "192.168.1.20", typed("")), typed(""), "the user emptied it");
+  assert.deepEqual(passwordAfterAddressChange(saved, "192.168.1.20", { value: "", autoCleared: true, touched: true }), {
+    value: "",
+    autoCleared: true,
+    touched: true,
+  }, "the user typed since the popup emptied it");
+  assert.deepEqual(passwordAfterAddressChange(saved, "192.168.1.20", typed("typed")), typed("typed"));
 });
 
-test("Save keeps the saved password for the same host unless the user emptied the field", () => {
+test("Save keeps the saved password for the saved origin unless the user emptied the field", () => {
   assert.equal(passwordToSave(saved, "192.168.1.20", field("", true)), "secret", "the popup emptied it");
-  assert.equal(passwordToSave(saved, "192.168.1.20", field("")), "", "the user emptied it");
+  assert.equal(passwordToSave(saved, "192.168.1.20", typed("")), "", "the user emptied it");
+  assert.equal(passwordToSave(saved, "192.168.1.20", { value: "", autoCleared: true, touched: true }), "", "typed since");
   assert.equal(passwordToSave(saved, "192.168.1.21", field("", true)), "", "another host");
-  assert.equal(passwordToSave(saved, "192.168.1.20", field("new")), "new");
+  assert.equal(passwordToSave(saved, "192.168.1.20:8080", field("", true)), "", "another port");
+  assert.equal(passwordToSave(saved, "192.168.1.20", typed("new")), "new");
+});
+
+/** Runs the form as popup.ts does: address edits, typing (sets touched), then Save. */
+function form(start: { value: string }) {
+  let f: ReturnType<typeof field> = field(start.value);
+  let address = saved.address;
+  return {
+    address(a: string) {
+      address = a;
+      f = passwordAfterAddressChange(saved, a, f);
+    },
+    type(v: string) {
+      f = { value: v, autoCleared: false, touched: true };
+    },
+    get value() {
+      return f.value;
+    },
+    save: () => passwordToSave(saved, address, f),
+  };
+}
+
+test("sequence: new address, the password retyped, the address corrected: the typed password stays and is saved", () => {
+  const f = form({ value: "secret" });
+  f.address("192.168.1.21");
+  assert.equal(f.value, "");
+  f.type("secret");
+  f.address("192.168.1.22");
+  assert.equal(f.value, "secret");
+  assert.equal(f.save(), "secret");
+});
+
+test("sequence: the user empties the password, then moves to another port: the field stays empty and is saved", () => {
+  const f = form({ value: "secret" });
+  f.type("");
+  f.address("192.168.1.20:8080");
+  assert.equal(f.value, "");
+  assert.equal(f.save(), "");
 });

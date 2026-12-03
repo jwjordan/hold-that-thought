@@ -58,18 +58,18 @@ Nothing to set. Over the USB cable the bar answers at `http://10.0.4.20`, which 
 
 ### Connecting over Wi-Fi
 
-Turn on HTTP access in the bar's web interface and note its address and password. In the companion's popup, open Bar connection, enter the address (for example `192.168.1.20`) and the password, and choose Save. Chrome asks once for permission to reach that address. Test connection checks that the bar answers. If the bar refuses the password, the popup says so and the companion writes nothing until the password is corrected.
+Turn on HTTP access in the bar's web interface and note its address and password. In the companion's popup, open Bar connection, enter the address (for example `192.168.1.20`) and the password, and choose Save. Chrome asks once for permission to reach that address. Test connection contacts the bar when you press it and says whether it answers. If the bar refuses the password, the popup says so and the companion writes nothing until the password is corrected.
 
 ## Good to know
 
 - One companion per bar: two browsers or Chrome profiles writing to the same bar overwrite each other's thought.
-- A thought the companion no longer knows (after you reinstall it) stays on the bar until you clear it with a long press on the wheel or capture a new one.
+- After you reinstall the companion, or after you point it at a different bar, the old cue stays on that bar until you clear it with a long press on the wheel or capture a new one.
 - Over USB the bar's API has no authentication, so any program on the computer the bar is plugged into can read the cue and ask for the saved tab to be brought forward. It can never make the companion open an address you did not save.
 - The Wi-Fi password is stored in Chrome's local storage and sent unencrypted on your local network.
-- The companion, not the bar, transliterates Russian, Ukrainian, Belarusian, Serbian, Macedonian, Bulgarian and Greek before it sends a cue. Text in other scripts is replaced on the bar by the title, or by `Saved page`.
+- The companion, not the bar, transliterates Russian, Ukrainian, Belarusian, Serbian, Macedonian and Greek before it sends a cue. Other Cyrillic text is approximate. Text in other scripts is replaced on the bar by the title, or by `Saved page`.
 - Activity names typed in the bar's settings must be plain ASCII. Other characters show as `?`.
 - A hold longer than 24 hours shows as `OVER 24 H` and counts as 24 hours in the day's total.
-- For a PDF or an image, the tab title is the file name, and that is what the bar shows when nothing is selected.
+- When nothing is selected, the bar shows the tab's title as Chrome gives it. For a PDF or an image that is usually the file name.
 
 ## How the two sides talk
 
@@ -81,7 +81,7 @@ The companion and the app share two JSON files in the app's data folder on the b
 - Pressing Start writes a `resume` with a new `requestId`. The companion tries to bring the tab forward, then answers with a `result` for that `requestId`: `reopened`, together with `thought: null` (or with the next thought when a second capture was waiting), or `retry`.
 - A long press on the wheel forgets a linked thought and names it in `dismissedId`. The companion forgets its copy only when `dismissedId` names the thought it holds, so an old outbox can never make a new capture disappear.
 - A `resume` in an outbox that says `open: false` is ignored, so a request left behind by a closed app is never acted on later.
-- A companion that holds nothing does not poll the bar and does not write to it. It writes `inbox.json` only for a thought of its own: while it holds one, and once after it ends, to clear it. Test connection reads the bar once when you press it.
+- A companion that holds nothing does not poll the bar and does not write to it. It writes `inbox.json` only for a thought of its own: while it holds one, and once after it ends, to clear it. Test connection contacts the bar only when you press it.
 - Closing the app with Back writes a last outbox with `open: false`. The bar's API cannot say which app is running, so the companion shows the app as closed when the outbox is missing or invalid, when it says `open: false`, or when a thought is held and the app has not echoed the companion's `seq` for more than 10 seconds.
 - The app reads `inbox.json` every two seconds, and every second while it waits for an answer or for a minute after a change.
 - The companion reads `outbox.json` once a second while the app answers, every 3 seconds while the app is closed and every 5 seconds while the bar does not answer or refuses the password. After two minutes without an answer it stops keeping Chrome's background worker awake and checks every 30 seconds instead, until the bar answers or you use the companion (opening its popup counts). It writes `inbox.json` when its snapshot changes, and never while the bar refuses the password. If the app has not echoed the latest `seq` for 5 seconds, the companion reads `inbox.json` back (at most every 30 seconds) and rewrites it only if it is missing, invalid or out of date, so the bar's flash is not worn by needless writes.

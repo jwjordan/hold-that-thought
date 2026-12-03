@@ -25,7 +25,10 @@ export type InboxReadResult =
   | { kind: "error" }
   | { kind: "unreachable" };
 
-/** `error`: the answer was larger than MAX_ANSWER_BYTES; the write is not retried. */
+/**
+ * `error`: the answer was larger than MAX_ANSWER_BYTES; this call does not retry the write (a snapshot still dirty is
+ * written again on the next round).
+ */
 export type WriteResult = { ok: true } | { ok: false; reason: "unreachable" | "rejected" | "denied" | "error" };
 
 interface Answer {

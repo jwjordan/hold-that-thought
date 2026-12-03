@@ -112,8 +112,8 @@ function clearHeld(s: BarState): void {
 
 /**
  * Applies an inbox document. `booting`: the first document since the app started (read at boot, or arriving later
- * when the first read was slow, with no resume request made since the start), so a restore that happened while
- * the app was closed clears the held thought silently instead of showing and counting it.
+ * when the first read was slow, and not answering a resume request made since the start), so a restore that
+ * happened while the app was closed clears the held thought silently instead of showing and counting it.
  */
 function applyInbox(s: BarState, doc: Inbox, ctx: Ctx, f: Flags, booting: boolean): void {
   s.linked = true;
@@ -224,9 +224,11 @@ function applyEvent(s: BarState, event: BarEvent, ctx: Ctx, f: Flags): BarState 
       return s;
     }
     case "inbox": {
-      // The boot treatment fits a first document only while no resume request was made in this run: after Start,
-      // a `reopened` answer is the result of that press.
-      applyInbox(s, event.doc, ctx, f, event.first === true && s.request === null);
+      // The boot treatment fits a first document unless its result answers this run's resume request: after Start,
+      // a `reopened` answer to that press is shown and counted, while a result left from an earlier run is not.
+      const req = s.request;
+      const answers = req !== null && event.doc.result !== null && event.doc.result.requestId === req.requestId;
+      applyInbox(s, event.doc, ctx, f, event.first === true && !answers);
       return s;
     }
     case "tick": {
