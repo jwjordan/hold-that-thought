@@ -148,13 +148,13 @@ export class Background {
           return "Not saved: Chrome has no permission to reach " + new URL(address).host + ".";
         }
         // A companion writes inbox.json only for a thought of its own: with nothing held, Save only stores the
-        // address, so another companion's thought on that bar stays. With nothing held, a new address also drops a
-        // clear not yet written (inboxDirty), so it never reaches the new bar; the old bar keeps the stale cue. Saving
-        // the same address (a new password) keeps the flag, so the clear still reaches that bar.
+        // address and password, so another companion's thought on that bar stays. A clear not yet written
+        // (inboxDirty) is kept: it is pending only while the bar is unreachable, which is when the owner edits the
+        // address of that same bar (USB to Wi-Fi, a new DHCP address), so it goes to the address now saved.
         const bar = { address, password: req.password };
         await this.engine.update((s) =>
           s.thought === null
-            ? { ...s, bar, notice: null, inboxDirty: s.bar.address === address ? s.inboxDirty : false }
+            ? { ...s, bar, notice: null }
             : bumped(s, { bar, notice: null }),
         );
         this.loop.kick();

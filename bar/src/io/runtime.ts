@@ -57,7 +57,7 @@ export function createRuntime(deps: RuntimeDeps): Runtime {
   let bootTimer: TimerHandle | null = null;
   /**
    * No inbox document has been applied since the app started: the next one is marked first, and the core gives it
-   * the boot treatment unless a resume request was made in this run.
+   * the boot treatment unless its result answers the resume request pending in this run.
    */
   let firstDoc = true;
 

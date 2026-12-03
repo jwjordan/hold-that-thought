@@ -173,6 +173,9 @@ el<HTMLFormElement>("bar-form").addEventListener("submit", (event) => {
       barMessage("Saved.");
     } else {
       barMessage(res.error);
+      // The answer is shown under the button; keep it out of the notices area.
+      lastError = null;
+      render();
     }
   });
 });

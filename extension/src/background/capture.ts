@@ -54,7 +54,7 @@ export const SAVED_PAGE = "Saved page";
  * The tab title, whitespace-normalized and capped, or "" when it is no title: empty, or the page address itself.
  * Chrome gives a page without a title its formatted address as the title: `https://example.com/a b.txt` for an
  * https page (escapes decoded, an international host in Unicode), the same without the scheme for an http page
- * (`example.com/a b.txt`, `localhost:3000`). The rule runs on the raw trimmed title, before any cap. Let `rest` be
+ * (`example.com/a b.txt`, `localhost:3000`). The rule runs on the raw trimmed title, before any cap.
  * A title that begins with `scheme://` (any scheme) and holds no whitespace is a URL, and counts as an address
  * whatever its host. Otherwise, let `rest` be the title without one leading `scheme://`, and `token` the start of
  * `rest` up to the first `/`, `?`, `#` or whitespace. The title is the address only when `token` is followed by the

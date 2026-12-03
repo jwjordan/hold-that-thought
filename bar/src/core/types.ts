@@ -72,8 +72,8 @@ export type BarEvent =
   | { type: "wheel"; delta: 1 | -1; pageCount: number }
   | { type: "back" }
   // first: the first valid document since the app started, when boot ran without one (the first read was slow or
-  // found no file). Unless a resume request was made in this run, it gets the boot treatment: a restore that
-  // happened while the app was closed is not counted.
+  // found no file). It gets the boot treatment unless its result answers the resume request pending in this run: a
+  // restore that happened while the app was closed is not counted.
   | { type: "inbox"; doc: Inbox; first?: true }
   | { type: "tick" };
 

@@ -469,25 +469,30 @@ test("Save with a thought held delivers the thought to the new address", async (
   assert.ok(other.files.get(INBOX_PATH)?.includes(id));
 });
 
-test("Forget while unreachable, then Save another address: the pending clear never reaches the new bar", async () => {
+test("Forget while unreachable, then Save the bar's new address: the clear is delivered there and the bar is ready", async () => {
   const w = makeWorld();
   openPage(w);
-  await captureAndSync(w);
+  const id = await captureAndSync(w);
+  assert.equal(w.actor.held, id);
   w.bar.online = false;
   await w.bg.handle({ type: "forget" });
   await w.bg.engine.round();
   assert.equal(w.storage.state().inboxDirty, true);
-  const other = new FakeBar("http://192.168.7.9:8080");
-  w.deps.fetch = other.fetch;
+  // The same bar, now reached at another address (USB to Wi-Fi): it keeps its files and still shows the cue.
+  const moved = new FakeBar("http://192.168.7.9:8080");
+  moved.files = w.bar.files;
+  moved.dirs = w.bar.dirs;
+  w.deps.fetch = moved.fetch;
   w.restartWorker();
   w.origins.add("http://192.168.7.9/*");
   const set = await w.bg.handle({ type: "setBar", address: "192.168.7.9:8080", password: "pw" });
   assert.equal(set.ok, true);
-  assert.equal(set.state.inboxDirty, false);
-  await w.bg.engine.round();
-  await w.bg.engine.round();
-  assert.equal(other.inboxWrites.length, 0);
-  assert.equal(other.requests.filter((r) => r.method === "POST").length, 0);
+  assert.equal(set.state.inboxDirty, true);
+  await settle(w, 2);
+  assert.ok(moved.inboxWrites.length > 0, "the clear is written to the address now saved");
+  assert.equal(inbox(w)!.thought, null);
+  assert.equal(w.actor.held, null, "the bar there is back to ready");
+  assert.equal(w.storage.state().inboxDirty, false);
 });
 
 test("Forget while unreachable, then Save the same address with a new password: the clear is delivered", async () => {

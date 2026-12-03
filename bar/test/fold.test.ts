@@ -60,7 +60,7 @@ test("foldToAscii: a double prime stays one double quote; the map runs before an
   assert.equal(foldToAscii("a\ufe58b"), "a-b", "a decomposition the map knows is still mapped");
 });
 
-test("foldToAscii transliterates Belarusian, Serbian, Macedonian and Bulgarian letters, both cases", () => {
+test("foldToAscii transliterates the Cyrillic letters beyond Russian and Ukrainian (U+0400-U+045F), both cases, composed or decomposed", () => {
   assert.equal(foldToAscii("\u045e \u040e"), "u U"); // Belarusian short u
   assert.equal(foldToAscii("\u0458 \u0408 \u0459 \u0409 \u045a \u040a \u045f \u040f"), "j J lj Lj nj Nj dz Dz");
   assert.equal(foldToAscii("\u0452 \u0402 \u045b \u040b"), "dj Dj c C"); // Serbian dje, tshe
@@ -130,6 +130,7 @@ test("foldToAscii drops invisible marks instead of showing ?", () => {
   assert.equal(foldToAscii("a\u200bb\u200ec\u200fd\u202ae\u202ef"), "abcdef", "zero-width and directional marks");
   assert.equal(foldToAscii("a\u2060b\u2064c"), "abc", "word joiner, invisible operators");
   assert.equal(foldToAscii("ok\u2764\ufe0f"), "ok?", "a variation selector");
+  assert.equal(foldToAscii("a\ufe0fb"), "ab", "a variation selector is dropped, not collapsed into a ?");
   assert.equal(foldToAscii("\ufeffstart"), "start", "BOM");
   assert.equal(foldToAscii("a\ud83c\udffbb\ud83c\udfffc"), "abc", "skin-tone modifiers");
   assert.equal(prepareCue("\ud83d\udc4d\ud83c\udffd great"), "? great", "a thumbs-up with a skin tone is one mark");
@@ -139,7 +140,11 @@ test("foldToAscii collapses a run of ? into one", () => {
   // A family emoji: three people joined by zero-width joiners.
   assert.equal(foldToAscii("x \ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67 y"), "x ? y");
   assert.equal(foldToAscii("\ud83d\ude00\ud83d\ude00\ud83d\ude00"), "?");
-  assert.equal(foldToAscii("why??"), "why?");
+  assert.equal(foldToAscii("why??"), "why??", "question marks in the text are kept");
+  assert.equal(foldToAscii("x ?? y"), "x ?? y");
+  assert.equal(foldToAscii("why? \ud83d\ude00\ud83d\ude00"), "why? ?");
+  assert.equal(foldToAscii("why?\ud83d\ude00"), "why??", "an unknown character next to a typed ? stays separate");
+  assert.equal(prepareCue("ok ??? ?"), "ok ??? ?", "typed question marks are not unknown characters");
   assert.equal(prepareCue("\u65e5\u672c\u8a9e\u306e\u30da\u30fc\u30b8 abc"), "", "the share of ? is judged before collapsing");
 });
 
@@ -156,4 +161,23 @@ test("foldToAscii writes a multi-letter capital in capitals inside a word in cap
   assert.equal(foldToAscii("\u0416 \u042e."), "Zh Yu.", "a single capital");
   assert.equal(foldToAscii("\u0411\u041e\u0420\u0429"), "BORSHCH", "a last letter after a capital");
   assert.equal(foldToAscii("\u0429\u0443\u043a\u0430"), "Shchuka");
+});
+
+test("foldToAscii drops more invisible characters: Arabic letter mark, Mongolian vowel separator, isolates, keycap, tags", () => {
+  assert.equal(foldToAscii("a\u061cb\u180ec"), "abc");
+  assert.equal(foldToAscii("a\u2066b\u2067c\u2068d\u2069e"), "abcde");
+  assert.equal(foldToAscii("1\ufe0f\u20e3 go"), "1 go", "a keycap emoji is its digit");
+  // A flag of England: black flag, tag letters g b e n g, cancel tag.
+  assert.equal(
+    foldToAscii("x \ud83c\udff4\udb40\udc67\udb40\udc62\udb40\udc65\udb40\udc6e\udb40\udc67\udb40\udc7f y"),
+    "x ? y",
+  );
+  assert.equal(foldToAscii("a\udb40\udc20b\udb40\udc7fc"), "abc", "first and last tag character");
+});
+
+test("foldToAscii keeps a mixed number's value: a vulgar fraction after a digit gets a space", () => {
+  assert.equal(foldToAscii("1\u00bd cups"), "1 1/2 cups");
+  assert.equal(foldToAscii("2\u00bc\u2033"), '2 1/4"');
+  assert.equal(foldToAscii("\u00bd cup"), "1/2 cup");
+  assert.equal(foldToAscii("3\u215b"), "3 1/8");
 });
