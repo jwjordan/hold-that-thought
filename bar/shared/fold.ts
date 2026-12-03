@@ -1,6 +1,6 @@
 import { CUE_MAX, sanitizeCue } from "./protocol.ts";
 
-// Typographic characters left after NFKD, mapped to ASCII look-alikes. Keys are \u escapes so
+// Characters mapped to ASCII look-alikes, before and after decomposition. Keys are \u escapes so
 // the source stays reviewable; each line names what it covers.
 const MAP: Record<string, string> = {
   // single quotes: left, right, low-9, high-reversed-9; prime
@@ -54,10 +54,6 @@ addLetters(0x3b1, [
   "r", "s", "s", "t", "y", "f", "ch", "ps", "o",
 ], 0x20, [0x3c2]);
 
-// A Cyrillic letter followed by combining marks (input that arrives decomposed): recomposed after NFKD, so short i,
-// io, yi and the other letters in the map keep their own letter.
-const CYRILLIC_WITH_MARKS = /[\u0400-\u04ff][\u0300-\u036f]+/g;
-
 /** Replaces every character the map knows. */
 function mapKnown(text: string): string {
   return text.replace(/[^\x00-\x7f]/g, (c) => {
@@ -68,12 +64,13 @@ function mapKnown(text: string): string {
 
 /** Folds text to printable ASCII for the bar's bitmap fonts, keeping it readable. */
 export function foldToAscii(input: string): string {
-  // Map first, for characters whose decomposition is worse than their mapping (U+2033 double prime would become
-  // two primes; Cyrillic short i would lose its breve). Then decompose (so U+FE58 small em dash becomes U+2014),
-  // drop the combining diacritical marks U+0300-U+036F, and map what decomposition produced.
-  const decomposed = mapKnown(input)
+  // Compose first, so decomposed input (Cyrillic i + breve) is the same letter as precomposed input (short i). Then
+  // map, while letters such as short i, io and yi and characters such as U+2033 double prime are still whole: their
+  // decomposition is worse than their mapping. Then decompose (U+FE58 small em dash becomes U+2014; other accented
+  // letters become a base letter and marks), drop the combining diacritical marks U+0300-U+036F, and map again for
+  // what decomposition produced (a Cyrillic or Greek base letter, U+2014).
+  const decomposed = mapKnown(input.normalize("NFC"))
     .normalize("NFKD")
-    .replace(CYRILLIC_WITH_MARKS, (m) => m.normalize("NFC"))
     .replace(/[\u0300-\u036f]/g, "");
   const mapped = mapKnown(decomposed);
   // Unicode spaces (NBSP, en/em space, ...) become a space; the rest outside ASCII becomes "?".

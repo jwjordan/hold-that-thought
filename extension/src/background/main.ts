@@ -105,5 +105,6 @@ chrome.runtime.onStartup.addListener(() => bg.loop.kick());
 chrome.runtime.onInstalled.addListener(() => bg.loop.kick());
 
 // A worker woken for any event shows the badge and resumes the loop if a thought is held (one storage read when
-// nothing is). A companion that holds nothing never reads or writes the bar.
+// nothing is). A companion that holds nothing does not poll the bar and does not write to it; Test connection reads
+// the bar once when pressed.
 void bg.start();

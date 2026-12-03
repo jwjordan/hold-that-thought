@@ -50,37 +50,60 @@ test("a title that is the page address counts as no title (Chrome's title for an
   assert.equal(usableTitle("Docs home", "https://docs.example.org/"), "Docs home");
 });
 
-test("the address-as-title rule is structural: long, decoded, Unicode-host, port and www forms are no title", () => {
+test("the address-as-title rule: each row is a title, a tab URL and whether the title is the address", () => {
   const long = "https://docs.example.org/" + "a".repeat(380);
-  assert.equal(long.length > 400, true);
-  const cases: [string, string][] = [
-    [long, long],
-    [long.replace("https://", ""), long],
-    ["https://docs.example.org/a b/café", "https://docs.example.org/a%20b/caf%C3%A9"],
-    ["docs.example.org/a b/café", "https://docs.example.org/a%20b/caf%C3%A9"],
-    ["https://bücher.de/regal", "https://xn--bcher-kva.de/regal"],
-    ["bücher.de/regal", "https://xn--bcher-kva.de/regal"],
-    ["BÜCHER.de", "https://xn--bcher-kva.de/"],
-    ["localhost:8080/admin", "http://localhost:8080/admin"],
-    ["192.168.1.20:3000", "http://192.168.1.20:3000/"],
-    ["www.example.com/x", "https://example.com/x"],
-    ["example.com/x", "https://www.example.com/x"],
-    ["Example.COM?q=1", "https://example.com/?q=1"],
-    ["example.com#top", "https://example.com/#top"],
-    ["ftp://elsewhere.example/", "https://example.com/"],
-    ["  docs.example.org/a  ", "https://docs.example.org/a"],
+  assert.equal(long.length >= 400, true);
+  const rows: [title: string, url: string, isAddress: boolean][] = [
+    // The address, as Chrome formats it for a page without a title.
+    ["https://example.com/a", "https://example.com/a", true],
+    ["example.com/a", "http://example.com/a", true],
+    ["example.com/", "http://example.com/", true],
+    ["example.com", "http://example.com/", true],
+    ["https://example.com/", "https://example.com/", true],
+    ["https://example.com", "https://example.com/", true],
+    ["example.com/a b.txt", "http://example.com/a%20b.txt", true],
+    ["https://example.com/a b.txt", "https://example.com/a%20b.txt", true],
+    [long, long, true],
+    [long.replace("https://", ""), long, true],
+    ["https://bücher.de/regal", "https://xn--bcher-kva.de/regal", true],
+    ["bücher.de/regal", "http://xn--bcher-kva.de/regal", true],
+    ["localhost:3000", "http://localhost:3000/x", true],
+    ["localhost:3000/x", "http://localhost:3000/x", true],
+    ["[::1]:8080/x", "http://[::1]:8080/x", true],
+    ["www.example.com/x", "http://example.com/x", true],
+    ["example.com/x", "http://www.example.com/x", true],
+    ["example.com./x", "http://example.com/x", true],
+    ["example.com/x", "http://example.com./x", true],
+    ["example.com?q=1", "http://example.com/?q=1", true],
+    ["example.com#top", "http://example.com/#top", true],
+    ["  docs.example.org/a  ", "http://docs.example.org/a", true],
+    ["192.168.1.20:3000", "http://192.168.1.20:3000/", true],
+    // Titles, on a matching host.
+    ["Amazon.com: Kettle : Kitchen", "https://www.amazon.com/kettle", false],
+    ["Booking.com | Official site", "https://www.booking.com/", false],
+    ["X.com", "https://x.com/", false],
+    ["Grafana", "http://grafana:3000/", false],
+    ["Wiki - Home", "http://wiki/", false],
+    ["Jira: Board", "http://jira:8080/", false],
+    ["admin@example.com - Inbox", "https://example.com/", false],
+    ["TCP://IP explained", "https://ip/", false],
+    ["example.com - Sign in", "https://example.com/", false],
+    ["Q3 plan", "https://docs.example.org/q3", false],
+    ["File.txt", "https://files.example.com/File.txt", false],
+    ["3:15 meeting notes", "https://notes.example.com/", false],
+    ["grafana", "http://grafana:3000/", false],
+    // Titles on another host or written as a name.
+    ["example.org/a", "https://example.com/a", false],
+    ["ftp://elsewhere.example/", "https://example.com/", false],
+    ["Example.COM?q=1", "https://example.com/?q=1", false],
+    ["BÜCHER.de", "https://xn--bcher-kva.de/", false],
+    ["Bücher kaufen", "https://xn--bcher-kva.de/", false],
+    ["Inbox (3) - Mail", "https://mail.example.com/", false],
   ];
-  for (const [title, url] of cases) assert.equal(usableTitle(title, url), "", title);
-
-  const kept: [string, string][] = [
-    ["Q3 plan", "https://docs.example.org/q3"],
-    ["Inbox (3) - Mail", "https://mail.example.com/"],
-    ["File.txt", "https://files.example.com/File.txt"],
-    ["example.org/a", "https://example.com/a"],
-    ["Bücher kaufen", "https://xn--bcher-kva.de/"],
-    ["3:15 meeting notes", "https://notes.example.com/"],
-  ];
-  for (const [title, url] of kept) assert.equal(usableTitle(title, url), title, title);
+  for (const [title, url, isAddress] of rows) {
+    assert.equal(usableTitle(title, url), isAddress ? "" : normalizeCue(title), `${title} on ${url}`);
+  }
+  assert.equal(usableTitle("wiki", "http://wiki/"), "", "known loss: a lower-case word equal to a portless host");
 });
 
 test("a 400-character address as the title, an encoded address and an IDN page are held as Saved page", async () => {

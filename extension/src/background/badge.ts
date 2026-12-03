@@ -21,6 +21,7 @@ export function badgeOf(s: CompanionState): Badge {
   if (s.notice !== null) return { text: "!", color: BADGE_RED, title: s.notice };
   if (s.thought !== null) {
     if (s.link.status === "ok") return { text: "1", color: BADGE_AMBER, title: "Holding: on your BUSY Bar" };
+    if (s.link.status === "app-closed") return { text: "1", color: BADGE_GREY, title: "Holding: open Hold That Thought on the bar" };
     if (s.link.status === "denied") return { text: "1", color: BADGE_GREY, title: "Holding: the bar refused the password" };
     return { text: "1", color: BADGE_GREY, title: "Holding: waiting for the bar" };
   }

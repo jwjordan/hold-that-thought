@@ -362,7 +362,7 @@ test("contract 15: the app closed with Back while a thought is held: app-closed,
   await c.advance(1000); // one round
   assert.equal(c.ext().link.status, "app-closed");
   assert.equal(badgeOf(c.ext()).color, BADGE_GREY);
-  assert.equal(badgeOf(c.ext()).title, "Holding: waiting for the bar");
+  assert.equal(badgeOf(c.ext()).title, "Holding: open Hold That Thought on the bar");
 
   const writes = c.writes.length;
   await c.advance(5 * 60_000);

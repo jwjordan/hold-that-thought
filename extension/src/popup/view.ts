@@ -120,3 +120,37 @@ export function addressHost(raw: string): string {
   const address = normalizeAddress(raw);
   return address === null ? "" : new URL(address).hostname;
 }
+
+/** The password field: its text, and whether the popup (not the user) emptied it. */
+export interface PasswordField {
+  value: string;
+  autoCleared: boolean;
+}
+
+/** The saved bar connection the form starts from. */
+export interface SavedBar {
+  address: string;
+  password: string;
+}
+
+/**
+ * The password field after the address field changes. The saved password never follows the address to another
+ * host: while the field still holds it, the field is emptied. A password the user typed is left alone. Back on the
+ * saved host, an empty field gets the saved password again.
+ */
+export function passwordAfterAddressChange(saved: SavedBar, address: string, field: PasswordField): PasswordField {
+  const savedHost = addressHost(saved.address);
+  const host = addressHost(address);
+  if (host === savedHost) return field.value === "" ? { value: saved.password, autoCleared: false } : field;
+  if (saved.password !== "" && field.value === saved.password) return { value: "", autoCleared: true };
+  return field;
+}
+
+/**
+ * The password Save stores. An empty field replaces a saved password for the same host only when the user emptied
+ * it; a field the popup emptied keeps the saved password.
+ */
+export function passwordToSave(saved: SavedBar, address: string, field: PasswordField): string {
+  if (field.value === "" && field.autoCleared && addressHost(address) === addressHost(saved.address)) return saved.password;
+  return field.value;
+}

@@ -52,11 +52,16 @@ export const SAVED_PAGE = "Saved page";
 
 /**
  * The tab title, whitespace-normalized and capped, or "" when it is no title: empty, or the page address itself.
- * Chrome uses the address as the title of a page without one, and may show it without its scheme, decoded
- * (`%20` as a space), with an international domain in Unicode, or longer than any cap. So the rule is structural
- * and runs on the raw title: it is the address when it starts with a scheme and `://`, or when its first segment
- * (up to the first `/`, `?`, `#` or whitespace) names the tab's host. A real title that starts with the host and a
- * space ("example.com - Sign in") is lost too; the popup still shows the original title.
+ * Chrome gives a page without a title its formatted address as the title: `https://example.com/a b.txt` for an
+ * https page (escapes decoded, an international host in Unicode), the same without the scheme for an http page
+ * (`example.com/a b.txt`, `localhost:3000`). The rule runs on the raw trimmed title, before any cap. Let `rest` be
+ * the title without one leading `scheme://` (any scheme), and `token` the start of `rest` up to the first `/`, `?`,
+ * `#` or whitespace. The title is the address only when `token` is followed by the end or by `/`, `?` or `#`;
+ * holds no `@`, and any `:` in it is inside a leading `[...]` or starts an all-digit port at its end; has no
+ * upper-case letters (Chrome prints hosts in lower case, so `Amazon.com` is a name); and `https://` + `token`
+ * parses to the tab URL's host (port included), ignoring one leading `www.` and one trailing `.` on each hostname.
+ * What it knowingly gives up: a single-word lower-case title equal to a portless host (`wiki` on `http://wiki/`)
+ * counts as the address. The popup still shows the original title.
  */
 export function usableTitle(title: string | undefined, url: string): string {
   const raw = (title ?? "").trim();
@@ -65,19 +70,22 @@ export function usableTitle(title: string | undefined, url: string): string {
 }
 
 function isAddress(title: string, url: string): boolean {
-  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(title)) return true;
-  const segment = title.split(/[/?#\s]/, 1)[0] ?? "";
-  if (segment === "") return false;
+  const rest = title.replace(/^[a-z][a-z0-9+.-]*:\/\//i, "");
+  const token = /^[^/?#\s]*/.exec(rest)?.[0] ?? "";
+  const after = rest.charAt(token.length);
+  if (token === "" || (after !== "" && !"/?#".includes(after))) return false;
+  if (token.includes("@") || !/^(?:\[[^\]]*\]|[^:[\]]*)(?::\d+)?$/.test(token)) return false;
+  if (token !== token.toLowerCase()) return false;
   let named: URL;
   let page: URL;
   try {
-    named = new URL("https://" + segment); // hostname comes back in punycode, as in the tab's URL
+    named = new URL("https://" + token); // the hostname comes back in punycode, as in the tab's URL
     page = new URL(url);
   } catch {
     return false;
   }
-  const bare = (h: string): string => h.toLowerCase().replace(/^www\./, "");
-  return bare(named.hostname) === bare(page.hostname) || bare(named.host) === bare(page.host);
+  const host = (u: URL): string => u.hostname.replace(/^www\./, "").replace(/\.$/, "") + (u.port === "" ? "" : ":" + u.port);
+  return host(named) === host(page);
 }
 
 export interface CaptureInput {

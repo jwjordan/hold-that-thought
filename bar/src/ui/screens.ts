@@ -80,13 +80,13 @@ export function rearCopy(view: ViewModel): { header: string; footer: string } {
     case "ready":
       return { header: READY_HEADER, footer: statsText(view.statsCount, view.statsMin) };
     case "held":
-      return { header: heldHeader(view.elapsedMin), footer: view.heldLinked ? FOOT_REOPEN : FOOT_STANDALONE };
+      return { header: heldHeader(view.elapsedMin, view.atCap), footer: view.heldLinked ? FOOT_REOPEN : FOOT_STANDALONE };
     case "resuming":
-      return { header: heldHeader(view.elapsedMin), footer: FOOT_RESUMING };
+      return { header: heldHeader(view.elapsedMin, view.atCap), footer: FOOT_RESUMING };
     case "retry":
-      return { header: retryHeader(view.elapsedMin), footer: FOOT_RETRY };
+      return { header: retryHeader(view.elapsedMin, view.atCap), footer: FOOT_RETRY };
     case "reopened":
-      return { header: view.heldLinked ? REOPENED_HEADER : WELCOME_HEADER, footer: awayText(view.awayMin) };
+      return { header: view.heldLinked ? REOPENED_HEADER : WELCOME_HEADER, footer: awayText(view.awayMin, view.atCap) };
   }
 }
 

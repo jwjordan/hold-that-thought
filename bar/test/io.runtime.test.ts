@@ -165,6 +165,30 @@ test("a slow first read gets the boot treatment when it arrives: a restore made 
   h.rt.stop();
 });
 
+test("a slow first read that answers a Start pressed in this run shows REOPENED and counts", async () => {
+  const before = harness({ inbox: () => Promise.resolve({ kind: "ok", text: INBOX }) });
+  before.rt.start();
+  await settle();
+  before.rt.stop();
+  const saved = before.store.get(STORE_KEY)!;
+
+  const slow = deferred<ReadResult>();
+  const h = harness({ inbox: () => slow.promise, saved });
+  h.rt.start();
+  h.t.advance(1500);
+  await settle();
+  assert.equal(modeOf(h.rt), "held");
+  h.press("start");
+  assert.equal(modeOf(h.rt), "resuming");
+  const requestId = h.rt.state?.request?.requestId;
+  const reopened = JSON.stringify({ v: 1, seq: 5, thought: null, result: { thoughtId: "tA", requestId, outcome: "reopened" } });
+  slow.resolve({ kind: "ok", text: reopened });
+  await settle();
+  assert.equal(modeOf(h.rt), "reopened");
+  assert.equal(h.rt.state?.stats.count, 1);
+  h.rt.stop();
+});
+
 test("inputs map to core events; only changed elements are drawn", async () => {
   const h = harness();
   h.rt.start();

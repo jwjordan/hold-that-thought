@@ -28,7 +28,12 @@ test("badgeOf: the table", () => {
     color: BADGE_AMBER,
     title: "Holding: on your BUSY Bar",
   });
-  for (const status of ["app-closed", "waiting", "unknown"] as const) {
+  assert.deepEqual(badgeOf(st({ thought: record, link: { status: "app-closed", lastOkAt: null } })), {
+    text: "1",
+    color: BADGE_GREY,
+    title: "Holding: open Hold That Thought on the bar",
+  });
+  for (const status of ["waiting", "unknown"] as const) {
     assert.deepEqual(badgeOf(st({ thought: record, link: { status, lastOkAt: null } })), {
       text: "1",
       color: BADGE_GREY,

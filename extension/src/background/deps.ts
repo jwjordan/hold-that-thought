@@ -37,6 +37,8 @@ export interface FetchResponseLike {
   ok: boolean;
   status: number;
   headers: { get(name: string): string | null };
+  /** The body stream, when the response has one; read in chunks so an oversized answer is cut off. */
+  body?: ReadableStream<Uint8Array> | null;
   text(): Promise<string>;
 }
 

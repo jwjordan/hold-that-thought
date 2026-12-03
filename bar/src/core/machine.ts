@@ -112,8 +112,8 @@ function clearHeld(s: BarState): void {
 
 /**
  * Applies an inbox document. `booting`: the first document since the app started (read at boot, or arriving later
- * when the first read was slow), so a restore that happened while the app was closed clears the held thought
- * silently instead of showing and counting it.
+ * when the first read was slow, with no resume request made since the start), so a restore that happened while
+ * the app was closed clears the held thought silently instead of showing and counting it.
  */
 function applyInbox(s: BarState, doc: Inbox, ctx: Ctx, f: Flags, booting: boolean): void {
   s.linked = true;
@@ -224,7 +224,9 @@ function applyEvent(s: BarState, event: BarEvent, ctx: Ctx, f: Flags): BarState 
       return s;
     }
     case "inbox": {
-      applyInbox(s, event.doc, ctx, f, event.first === true);
+      // The boot treatment fits a first document only while no resume request was made in this run: after Start,
+      // a `reopened` answer is the result of that press.
+      applyInbox(s, event.doc, ctx, f, event.first === true && s.request === null);
       return s;
     }
     case "tick": {
@@ -259,8 +261,9 @@ export function wakeAtOf(state: BarState, now: number): number | null {
   if (state.mode === "reopened" && state.banner !== null) consider(state.banner.until);
   const h = state.held;
   if (h !== null) {
+    // The elapsed minutes change the header until the cap; at the cap the header stays "OVER 24 H".
     const elapsed = awayOf(h, now);
-    consider(h.since + (Math.floor(elapsed / MINUTE_MS) + 1) * MINUTE_MS);
+    if (elapsed < MAX_AWAY_MS) consider(h.since + (Math.floor(elapsed / MINUTE_MS) + 1) * MINUTE_MS);
   }
   if (state.stats.count > 0 || state.stats.awayMs > 0) consider(nextMidnight(state.stats.day));
   return best;

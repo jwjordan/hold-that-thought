@@ -1,7 +1,15 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
-import { addressHost, ageText, describe, linkText, planAddress } from "../src/popup/view.ts";
+import {
+  addressHost,
+  ageText,
+  describe,
+  linkText,
+  passwordAfterAddressChange,
+  passwordToSave,
+  planAddress,
+} from "../src/popup/view.ts";
 import { defaultState, type CompanionState, type LinkStatus, type ThoughtRecord } from "../src/shared/types.ts";
 
 const T = 1_750_000_000_000;
@@ -142,9 +150,30 @@ test("address host: what decides whether an address edit empties the password fi
   assert.equal(addressHost(""), "");
 });
 
-test("the popup empties the password when the address names another host, and says the password is unencrypted", () => {
+test("the popup says the password is sent unencrypted", () => {
   const html = readFileSync(new URL("../src/popup/popup.html", import.meta.url), "utf8");
   assert.ok(html.includes("The password is sent unencrypted on your local network."));
-  const script = readFileSync(new URL("../src/popup/popup.ts", import.meta.url), "utf8");
-  assert.match(script, /addressHost\(/);
+});
+
+const saved = { address: "http://192.168.1.20", password: "secret" };
+const field = (value: string, autoCleared = false) => ({ value, autoCleared });
+
+test("password field: another host empties the saved password; a typed password stays", () => {
+  assert.deepEqual(passwordAfterAddressChange(saved, "192.168.1.21", field("secret")), field("", true));
+  assert.deepEqual(passwordAfterAddressChange(saved, "192.168.1.21", field("typed")), field("typed"));
+  assert.deepEqual(passwordAfterAddressChange(saved, "192.168.1.21", field("")), field(""));
+  assert.deepEqual(passwordAfterAddressChange(saved, "http://192.168.1.20:8080/", field("secret")), field("secret"), "same host");
+});
+
+test("password field: back on the saved host, an empty field gets the saved password again", () => {
+  assert.deepEqual(passwordAfterAddressChange(saved, "192.168.1.20", field("", true)), field("secret"));
+  assert.deepEqual(passwordAfterAddressChange(saved, "192.168.1.20", field("")), field("secret"));
+  assert.deepEqual(passwordAfterAddressChange(saved, "192.168.1.20", field("typed")), field("typed"));
+});
+
+test("Save keeps the saved password for the same host unless the user emptied the field", () => {
+  assert.equal(passwordToSave(saved, "192.168.1.20", field("", true)), "secret", "the popup emptied it");
+  assert.equal(passwordToSave(saved, "192.168.1.20", field("")), "", "the user emptied it");
+  assert.equal(passwordToSave(saved, "192.168.1.21", field("", true)), "", "another host");
+  assert.equal(passwordToSave(saved, "192.168.1.20", field("new")), "new");
 });

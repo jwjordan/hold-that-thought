@@ -14,7 +14,7 @@ const LONG = "Check the West region renewals before revising the Q3 plan, then s
 function view(over: Partial<ViewModel>): ViewModel {
   return {
     mode: "ready", linked: false, heldLinked: false, cue: "", activity: "Deep work",
-    elapsedMin: 0, awayMin: 0, page: 0, statsCount: 0, statsMin: 0, ...over,
+    elapsedMin: 0, awayMin: 0, atCap: false, page: 0, statsCount: 0, statsMin: 0, ...over,
   };
 }
 
@@ -46,6 +46,10 @@ const rows: Array<[string, Partial<ViewModel>, string, string]> = [
   ["retry", { mode: "retry", heldLinked: true, elapsedMin: 8 }, "STILL HELD  8 MIN", "Press START to retry"],
   ["reopened, linked", { mode: "reopened", heldLinked: true, awayMin: 4 }, "REOPENED", "Away 4 min"],
   ["reopened, standalone", { mode: "reopened", awayMin: 0 }, "WELCOME BACK", "Away under a minute"],
+  ["held, at the 24-hour cap", { mode: "held", heldLinked: true, elapsedMin: 1440, atCap: true }, "HELD  OVER 24 H", "Press START to reopen"],
+  ["resuming, at the cap", { mode: "resuming", heldLinked: true, elapsedMin: 1440, atCap: true }, "HELD  OVER 24 H", "Reopening..."],
+  ["retry, at the cap", { mode: "retry", heldLinked: true, elapsedMin: 1440, atCap: true }, "STILL HELD  OVER 24 H", "Press START to retry"],
+  ["reopened, at the cap", { mode: "reopened", heldLinked: true, awayMin: 1440, atCap: true }, "REOPENED", "Away over 24 h"],
 ];
 
 for (const [name, over, header, footer] of rows) {
@@ -146,4 +150,15 @@ test("the ready activity is cut to fit", () => {
   const els = rearOf(view({ activity: "WWWWWWWWWWWWWWWWWWWW" }));
   const t = textOf(els, ID.body[0]!)!;
   assert.ok(t.endsWith("...") && widthOf(t, "bold") <= REAR_TEXT_W);
+});
+
+test("rear: the longest headers fit beside the page marker", () => {
+  for (const over of [{ mode: "retry", atCap: true }, { mode: "retry", elapsedMin: 1439 }, { mode: "held", atCap: true }] as const) {
+    const els = rearOf(view({ heldLinked: true, cue: LONG + " " + LONG + " " + LONG, ...over }));
+    const header = els.find((e) => e.id === ID.header)!;
+    const marker = els.find((e) => e.id === ID.pageMarker)!;
+    assert.ok(header.type === "text" && marker.type === "text");
+    assert.ok(marker.text.length >= 3, marker.text);
+    assert.ok((header.x ?? 0) + widthOf(header.text, header.font) < (marker.x ?? 0), header.text + " | " + marker.text);
+  }
 });

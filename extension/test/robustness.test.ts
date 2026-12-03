@@ -465,3 +465,76 @@ test("setBar refuses an address the extension holds no host permission for; the 
   assert.equal(back.ok, true);
   assert.equal(back.state.bar.address, "http://10.0.4.20");
 });
+
+test("Test connection after the user revoked the host permission says so and sends nothing", async () => {
+  const w = makeWorld();
+  w.origins.add("http://192.168.1.20/*");
+  const saved = await w.bg.handle({ type: "setBar", address: "192.168.1.20", password: "pw" });
+  assert.equal(saved.ok, true);
+  w.origins.clear(); // revoked in Chrome
+  const before = w.bar.requests.length;
+  const r = await w.bg.handle({ type: "testBar" });
+  assert.equal(r.ok, false);
+  assert.equal(r.ok ? "" : r.error, "Chrome no longer allows this address. Save it again to grant access.");
+  assert.equal(w.bar.requests.length, before);
+});
+
+/** A fetch whose answers carry a body stream of `chunks` chunks of `size` bytes and no Content-Length. */
+function streamingFetch(chunks: number, size: number, headers: Record<string, string> = {}) {
+  const log = { calls: [] as string[], pulled: 0, cancelled: false };
+  const fetchFn: FetchLike = async (url, init) => {
+    log.calls.push(init.method + " " + new URL(url).pathname);
+    let sent = 0;
+    const body = new ReadableStream<Uint8Array>({
+      pull(c) {
+        if (sent === chunks) return c.close();
+        sent++;
+        log.pulled++;
+        c.enqueue(new Uint8Array(size).fill(0x61));
+      },
+      cancel() {
+        log.cancelled = true;
+      },
+    });
+    return {
+      ok: true,
+      status: 200,
+      headers: { get: (n) => headers[n.toLowerCase()] ?? null },
+      body,
+      text: () => Promise.reject(new Error("text() must not be used when a stream is present")),
+    };
+  };
+  return { fetchFn, log };
+}
+
+test("bar client: a chunked answer over 65,536 bytes is an error, cut off at the limit", async () => {
+  const { fetchFn, log } = streamingFetch(10, 16_384);
+  assert.deepEqual(await new BarClient(fetchFn, 1000).readInbox(cfg), { kind: "error" });
+  assert.equal(log.cancelled, true);
+  assert.equal(log.pulled < 10, true, "the rest of the body is not read");
+});
+
+test("bar client: an answer of exactly 65,536 bytes is read and decoded", async () => {
+  const { fetchFn } = streamingFetch(4, 16_384);
+  const r = await new BarClient(fetchFn, 1000).readInbox(cfg);
+  assert.equal(r.kind, "ok");
+  assert.equal(r.kind === "ok" ? r.text : "", "a".repeat(65_536));
+});
+
+test("bar client: a non-numeric Content-Length does not let an oversized answer through", async () => {
+  const fetchFn: FetchLike = async () => ({
+    ok: true,
+    status: 200,
+    headers: { get: (n) => (n.toLowerCase() === "content-length" ? "lots" : null) },
+    text: async () => "x".repeat(65_537),
+  });
+  assert.deepEqual(await new BarClient(fetchFn, 1000).readInbox(cfg), { kind: "error" });
+  const chunked = streamingFetch(5, 16_384, { "content-length": "lots" });
+  assert.deepEqual(await new BarClient(chunked.fetchFn, 1000).readInbox(cfg), { kind: "error" });
+});
+
+test("bar client: an oversized answer to a write is an error, with no mkdir and no second write", async () => {
+  const { fetchFn, log } = streamingFetch(5, 16_384);
+  assert.deepEqual(await new BarClient(fetchFn, 1000).writeInbox(cfg, "{}"), { ok: false, reason: "error" });
+  assert.deepEqual(log.calls, ["POST /api/storage/write"]);
+});

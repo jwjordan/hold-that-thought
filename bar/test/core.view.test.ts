@@ -18,7 +18,7 @@ test("ready view", () => {
   const v = viewOf(initialState(ctxAt(T0)), ctxAt(T0));
   assert.deepEqual(v, {
     mode: "ready", linked: false, heldLinked: false, cue: "", activity: "Coding",
-    elapsedMin: 0, awayMin: 0, page: 0, statsCount: 0, statsMin: 0,
+    elapsedMin: 0, awayMin: 0, atCap: false, page: 0, statsCount: 0, statsMin: 0,
   });
 });
 

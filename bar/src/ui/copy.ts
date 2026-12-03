@@ -7,15 +7,20 @@ export function elapsedText(minutes: number): string {
   return Math.floor(minutes / 60) + " H " + (minutes % 60) + " MIN";
 }
 
-export function heldHeader(minutes: number): string {
-  return "HELD  " + elapsedText(minutes);
+/** The time shown once a hold reaches the 24-hour cap, the most a hold counts. */
+export const OVER_CAP = "OVER 24 H";
+
+/** `atCap`: the hold reached the 24-hour cap. */
+export function heldHeader(minutes: number, atCap = false): string {
+  return "HELD  " + (atCap ? OVER_CAP : elapsedText(minutes));
 }
 
-export function retryHeader(minutes: number): string {
-  return "STILL HELD  " + elapsedText(minutes);
+export function retryHeader(minutes: number, atCap = false): string {
+  return "STILL HELD  " + (atCap ? OVER_CAP : elapsedText(minutes));
 }
 
-export function awayText(minutes: number): string {
+export function awayText(minutes: number, atCap = false): string {
+  if (atCap) return "Away over 24 h";
   return minutes < 1 ? "Away under a minute" : "Away " + minutes + " min";
 }
 

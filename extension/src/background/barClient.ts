@@ -1,6 +1,6 @@
 import { deviceDataDir, INBOX_FILE, OUTBOX_FILE, parseOutbox, type Outbox } from "../../../bar/shared/protocol.ts";
 import { BAR_APP_ID, DEFAULT_BAR_ADDRESS } from "../shared/types.ts";
-import type { FetchLike } from "./deps.ts";
+import type { FetchLike, FetchResponseLike } from "./deps.ts";
 
 export interface BarConfig {
   address: string;
@@ -25,7 +25,8 @@ export type InboxReadResult =
   | { kind: "error" }
   | { kind: "unreachable" };
 
-export type WriteResult = { ok: true } | { ok: false; reason: "unreachable" | "rejected" | "denied" };
+/** `error`: the answer was larger than MAX_ANSWER_BYTES; the write is not retried. */
+export type WriteResult = { ok: true } | { ok: false; reason: "unreachable" | "rejected" | "denied" | "error" };
 
 interface Answer {
   ok: boolean;
@@ -40,7 +41,7 @@ function failed(status: number): "missing" | "denied" | "error" {
   return "error";
 }
 
-/** An answer announced as larger than MAX_ANSWER_BYTES: an error answer (status 0) whose body was not read. */
+/** An answer larger than MAX_ANSWER_BYTES: an error answer (status 0) whose body was not (fully) read. */
 const TOO_LARGE: Answer = { ok: false, status: 0, text: "" };
 
 const isDenied = (a: Answer): boolean => a.status === 401 || a.status === 403;
@@ -75,6 +76,32 @@ export function permissionPattern(address: string): string | null {
 
 /** The largest answer read from the bar. Its documents are a few hundred bytes. */
 export const MAX_ANSWER_BYTES = 65_536;
+
+/**
+ * The body as text, or null when it is larger than MAX_ANSWER_BYTES. A body stream is read in chunks and cancelled
+ * at the limit; without one (some fetch stand-ins), text() is read and measured.
+ */
+async function readCapped(res: FetchResponseLike): Promise<string | null> {
+  const body = res.body;
+  if (body === undefined || body === null) {
+    const text = await res.text();
+    return new TextEncoder().encode(text).length > MAX_ANSWER_BYTES ? null : text;
+  }
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let size = 0;
+  let text = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return text + decoder.decode();
+    size += value.byteLength;
+    if (size > MAX_ANSWER_BYTES) {
+      void reader.cancel().catch(() => {});
+      return null;
+    }
+    text += decoder.decode(value, { stream: true });
+  }
+}
 
 export class BarClient {
   private readonly fetchFn: FetchLike;
@@ -113,7 +140,12 @@ export class BarClient {
         controller.abort(); // the body is never read
         return TOO_LARGE;
       }
-      return { ok: res.ok, status: res.status, text: await res.text() };
+      const text = await readCapped(res);
+      if (text === null) {
+        controller.abort();
+        return TOO_LARGE;
+      }
+      return { ok: res.ok, status: res.status, text };
     })().catch(() => null);
     try {
       return await Promise.race([exchange, deadline]);
@@ -138,11 +170,15 @@ export class BarClient {
     return { kind: "ok", text: res.text };
   }
 
-  /** Writes inbox.json; a rejected write is retried once after creating the folder, a refused password is not. */
+  /**
+   * Writes inbox.json; a rejected write is retried once after creating the folder. A refused password or an
+   * oversized answer is not retried.
+   */
   async writeInbox(cfg: BarConfig, text: string): Promise<WriteResult> {
     const path = DATA_DIR + "/" + INBOX_FILE;
     const first = await this.call(cfg, "POST", "/api/storage/write", path, text);
     if (first === null) return { ok: false, reason: "unreachable" };
+    if (first === TOO_LARGE) return { ok: false, reason: "error" };
     if (first.ok) return { ok: true };
     if (isDenied(first)) return { ok: false, reason: "denied" };
     const mk = await this.call(cfg, "POST", "/api/storage/mkdir", DATA_DIR);
@@ -150,6 +186,7 @@ export class BarClient {
     if (isDenied(mk)) return { ok: false, reason: "denied" };
     const second = await this.call(cfg, "POST", "/api/storage/write", path, text);
     if (second === null) return { ok: false, reason: "unreachable" };
+    if (second === TOO_LARGE) return { ok: false, reason: "error" };
     if (second.ok) return { ok: true };
     return { ok: false, reason: isDenied(second) ? "denied" : "rejected" };
   }

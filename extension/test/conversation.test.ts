@@ -427,3 +427,44 @@ test("setBar rejects a non-http address", async () => {
   assert.equal(r.ok, false);
   assert.equal(r.state.bar.address, "http://10.0.4.20");
 });
+
+test("an idle second companion: Save and Forget make no request and leave the first one's thought on the bar", async () => {
+  const a = makeWorld();
+  openPage(a);
+  a.browser.selection = "first companion";
+  const id = await captureAndSync(a);
+  const inbox = a.bar.files.get(INBOX_PATH);
+  assert.ok(inbox !== undefined && inbox.includes(id));
+
+  const b = makeWorld();
+  b.deps.fetch = a.bar.fetch;
+  b.restartWorker();
+  const before = a.bar.requests.length;
+  const seq = (await b.bg.handle({ type: "getState" })).state.inboxSeq;
+  const saved = await b.bg.handle({ type: "setBar", address: "10.0.4.20", password: "pw" });
+  assert.equal(saved.ok, true);
+  assert.deepEqual(saved.state.bar, { address: "http://10.0.4.20", password: "pw" });
+  assert.equal(saved.state.inboxDirty, false);
+  assert.equal(saved.state.inboxSeq, seq);
+  await b.bg.handle({ type: "forget" });
+  await b.bg.engine.round();
+  assert.equal(b.storage.state().inboxDirty, false);
+  assert.equal(a.bar.requests.length, before, "the idle companion sent nothing");
+  assert.equal(a.bar.files.get(INBOX_PATH), inbox);
+});
+
+test("Save with a thought held delivers the thought to the new address", async () => {
+  const w = makeWorld();
+  openPage(w);
+  w.browser.selection = "moving bars";
+  const id = await captureAndSync(w);
+  const other = new FakeBar("http://192.168.7.9:8080");
+  w.deps.fetch = other.fetch;
+  w.restartWorker();
+  w.origins.add("http://192.168.7.9/*");
+  const set = await w.bg.handle({ type: "setBar", address: "192.168.7.9:8080", password: "pw" });
+  assert.equal(set.ok, true);
+  assert.equal(set.state.inboxDirty, true);
+  await w.bg.engine.round();
+  assert.ok(other.files.get(INBOX_PATH)?.includes(id));
+});

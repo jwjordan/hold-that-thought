@@ -93,3 +93,34 @@ test("prepareCue: text that is mostly unknown to the bar's fonts is empty", () =
   assert.equal(prepareCue("Привет мир"), "Privet mir");
   assert.equal(prepareCue("Why? ok"), "Why? ok");
 });
+
+test("foldToAscii: composed and decomposed Cyrillic give the same letters (compose, map, then decompose)", () => {
+  const pairs: [string, string, string][] = [
+    // composed, decomposed (base letter + combining mark), expected
+    ["й", "й", "y"], // short i
+    ["Й", "Й", "Y"],
+    ["ё", "ё", "yo"], // io
+    ["Ё", "Ё", "Yo"],
+    ["ї", "ї", "yi"], // yi
+    ["Ї", "Ї", "Yi"],
+    ["ў", "ў", "u"], // short u
+    ["Ў", "Ў", "U"],
+  ];
+  for (const [composed, decomposed, expected] of pairs) {
+    assert.equal(foldToAscii(composed), expected, composed);
+    assert.equal(foldToAscii(decomposed), expected, "decomposed " + composed);
+  }
+  // The map's forms: io is yo, i is i, yi is yi, short i is y.
+  for (const [text, expected] of [
+    ["Ёлка", "Yolka"],
+    ["Ёлка", "Yolka"],
+    ["Київ", "Kiyiv"],
+    ["Київ", "Kiyiv"],
+    ["Сергей", "Sergey"],
+    ["Сергей", "Sergey"],
+  ]) {
+    assert.equal(foldToAscii(text), expected, expected);
+  }
+  assert.equal(foldToAscii("″"), '"');
+  assert.equal(foldToAscii("﹘"), "-");
+});

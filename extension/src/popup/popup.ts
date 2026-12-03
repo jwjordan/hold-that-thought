@@ -1,6 +1,15 @@
 /** Popup wiring: sends Requests, renders describe(state). All user text goes through textContent. */
 import { STATE_KEY, type CompanionState, type Request, type Response } from "../shared/types.ts";
-import { addressHost, COMMAND_NAME, describe, planAddress, SHORTCUTS_URL, testText, type View } from "./view.ts";
+import {
+  COMMAND_NAME,
+  describe,
+  passwordAfterAddressChange,
+  passwordToSave,
+  planAddress,
+  SHORTCUTS_URL,
+  testText,
+  type View,
+} from "./view.ts";
 
 function el<T extends HTMLElement = HTMLElement>(id: string): T {
   const found = document.getElementById(id);
@@ -16,8 +25,8 @@ let lastState: CompanionState | null = null;
 let lastError: string | null = null;
 let shortcut: string | undefined;
 let formFilled = false;
-/** The host the password field's password belongs to. */
-let passwordHost = "";
+/** True while the password field is empty because the popup emptied it, not the user. */
+let autoCleared = false;
 
 async function send(req: Request): Promise<Response | null> {
   try {
@@ -83,7 +92,6 @@ function render(): void {
   if (!formFilled) {
     el<HTMLInputElement>("address").value = lastState.bar.address;
     el<HTMLInputElement>("password").value = lastState.bar.password;
-    passwordHost = addressHost(lastState.bar.address);
     formFilled = true;
   }
 }
@@ -113,17 +121,24 @@ el("set-shortcut").addEventListener("click", (event) => {
 
 const barMessage = (text: string): void => setText("bar-message", text);
 
-// A password is never carried over to another host: changing the address to a different host empties it.
+const passwordField = () => ({ value: el<HTMLInputElement>("password").value, autoCleared });
+
 el<HTMLInputElement>("address").addEventListener("change", () => {
-  const host = addressHost(el<HTMLInputElement>("address").value);
-  if (host !== passwordHost) el<HTMLInputElement>("password").value = "";
-  passwordHost = host;
+  if (lastState === null) return;
+  const next = passwordAfterAddressChange(lastState.bar, el<HTMLInputElement>("address").value, passwordField());
+  el<HTMLInputElement>("password").value = next.value;
+  autoCleared = next.autoCleared;
+});
+
+el<HTMLInputElement>("password").addEventListener("input", () => {
+  autoCleared = false;
 });
 
 el<HTMLFormElement>("bar-form").addEventListener("submit", (event) => {
   event.preventDefault();
-  const plan = planAddress(el<HTMLInputElement>("address").value);
-  const password = el<HTMLInputElement>("password").value;
+  const address = el<HTMLInputElement>("address").value;
+  const plan = planAddress(address);
+  const password = lastState === null ? el<HTMLInputElement>("password").value : passwordToSave(lastState.bar, address, passwordField());
   if (!plan.ok) {
     barMessage(plan.error);
     return;
@@ -147,6 +162,8 @@ el<HTMLFormElement>("bar-form").addEventListener("submit", (event) => {
     if (res === null) return;
     if (res.ok) {
       el<HTMLInputElement>("address").value = res.state.bar.address;
+      el<HTMLInputElement>("password").value = res.state.bar.password;
+      autoCleared = false;
       barMessage("Saved.");
     } else {
       barMessage(res.error);
@@ -160,7 +177,7 @@ el<HTMLButtonElement>("test").addEventListener("click", () => {
   busy(button, async () => {
     const res = await send({ type: "testBar" });
     if (res === null) return;
-    barMessage(testText(res.state.link.status));
+    barMessage(res.ok ? testText(res.state.link.status) : res.error);
   });
 });
 

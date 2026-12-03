@@ -347,7 +347,8 @@ test("a clock step while held: the away time is capped at 24 hours for the view,
   const ctx = makeCtx(T0);
   const view = viewOf(held, ctx);
   assert.equal(view.elapsedMin, 24 * 60);
-  assert.equal(heldHeader(view.elapsedMin), "HELD  24 H 0 MIN");
+  assert.equal(view.atCap, true);
+  assert.equal(heldHeader(view.elapsedMin, view.atCap), "HELD  OVER 24 H");
   assert.equal(wakeAtOf(held, T0), null, "no minute wake: the capped header does not change");
   const done = run([[T0, inbox(5, null, { thoughtId: "tA", requestId: "r1", outcome: "reopened" })]], { state: held }).state;
   assert.deepEqual(done.stats, { day: DAY, count: 1, awayMs: MAX_AWAY_MS });
@@ -665,4 +666,27 @@ test("adopt with a reopened result naming a standalone held thought does not cou
   assert.equal(results[0].state.held?.id, "id1");
   assert.equal(results[1].state.held?.id, "tB");
   assert.deepEqual(results[1].state.stats, { day: DAY, count: 0, awayMs: 0 });
+});
+
+test("a hold reaching the 24-hour cap: one wake to show OVER 24 H, then no minute wakes", () => {
+  const held = run([[T0, inbox(4, { ...thoughtA, capturedAt: T0 })]]).state;
+  assert.equal(held.held?.since, T0);
+  assert.equal(wakeAtOf(held, T0 + MAX_AWAY_MS - 30_000), T0 + MAX_AWAY_MS, "the minute that reaches the cap");
+  assert.equal(viewOf(held, makeCtx(T0 + MAX_AWAY_MS - 30_000)).atCap, false);
+  assert.equal(viewOf(held, makeCtx(T0 + MAX_AWAY_MS)).atCap, true);
+  assert.equal(wakeAtOf(held, T0 + MAX_AWAY_MS + 30_000), null, "no purposeless wake after the cap");
+  assert.equal(wakeAtOf(held, T0 + MAX_AWAY_MS), null);
+});
+
+test("a first document after Start in this run is the answer to that press: REOPENED shows and counts", () => {
+  const saved = toPersisted(run([[T0, inbox(4, thoughtA)]]).state);
+  const r = run([[T0 + MIN, { type: "boot", saved, inbox: null }], [T0 + MIN + 1000, START]]);
+  assert.equal(r.state.mode, "resuming");
+  const requestId = r.state.request?.requestId as string;
+  const reopened = { thoughtId: "tA", requestId, outcome: "reopened" as const };
+  const late: BarEvent = { type: "inbox", doc: { v: 1, seq: 5, thought: null, result: reopened }, first: true };
+  const after = run([[T0 + MIN + 2000, late]], { state: r.state }).state;
+  assert.equal(after.mode, "reopened");
+  assert.equal(after.stats.count, 1);
+  assert.equal(after.banner?.cue, thoughtA.cue);
 });

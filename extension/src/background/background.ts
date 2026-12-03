@@ -7,6 +7,9 @@ import { Loop, PARK_AFTER_MS, roundInterval, type Next } from "./loop.ts";
 import { Store } from "./store.ts";
 import { bumped, SyncEngine } from "./sync.ts";
 
+/** The Test connection answer when Chrome no longer holds the host permission for the saved address. */
+export const REVOKED = "Chrome no longer allows this address. Save it again to grant access.";
+
 /** Everything one service worker runs. Built from Deps only, so tests start as many "workers" as they like. */
 export class Background {
   readonly store: Store;
@@ -112,8 +115,11 @@ export class Background {
         return r === "retry" ? "Could not reopen the tab." : r;
       }
       case "forget":
+        // With nothing held and the snapshot clean, there is no thought of ours on the bar to clear.
         await this.engine.update((s) =>
-          bumped(s, { thought: null, pending: null, lastResult: null, notice: null }),
+          s.thought === null && !s.inboxDirty
+            ? { ...s, pending: null, notice: null }
+            : bumped(s, { thought: null, pending: null, lastResult: null, notice: null }),
         );
         this.loop.kick();
         return null;
@@ -141,12 +147,17 @@ export class Background {
         if (pattern !== null && !(await this.deps.hasOrigin(pattern))) {
           return "Not saved: Chrome has no permission to reach " + new URL(address).host + ".";
         }
-        await this.engine.update((s) => bumped(s, { bar: { address, password: req.password }, notice: null }));
+        // A companion writes inbox.json only for a thought of its own: with nothing held, Save only stores the
+        // address, so another companion's thought on that bar stays.
+        const bar = { address, password: req.password };
+        await this.engine.update((s) => (s.thought === null ? { ...s, bar, notice: null } : bumped(s, { bar, notice: null })));
         this.loop.kick();
         return null;
       }
       case "testBar": {
         const s = await this.store.read();
+        const pattern = permissionPattern(s.bar.address);
+        if (pattern !== null && !(await this.deps.hasOrigin(pattern))) return REVOKED;
         const read = await this.engine.readBar(s);
         // One read: a valid outbox from an open app is ok. Silence (no echo for 10 s) is judged by the rounds.
         const status: LinkStatus =
@@ -161,7 +172,7 @@ export class Background {
   /**
    * The popup opened. While rounds are needed this counts as the user acting: a loop parked on the alarm gets its
    * two minutes back and a round starts at once, without the reply waiting for it. With nothing held, nothing
-   * happens: a companion that holds nothing never reads or writes the bar.
+   * happens: a companion that holds nothing does not poll the bar and does not write to it.
    */
   private async wake(): Promise<void> {
     const s = await this.store.read();
