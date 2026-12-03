@@ -1,0 +1,22 @@
+{
+  "name": "hold-that-thought-extension",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "test": "node --test \"test/**/*.test.ts\"",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p scripts",
+    "icons": "node scripts/icons.ts",
+    "build": "node scripts/build.ts",
+    "zip": "npm run build && node scripts/zip.ts"
+  },
+  "engines": {
+    "node": ">=24 <26"
+  },
+  "devDependencies": {
+    "@types/chrome": "^0.1.0",
+    "@types/node": "^24.19.4",
+    "esbuild": "^0.25.12",
+    "typescript": "~6.0.3"
+  }
+}

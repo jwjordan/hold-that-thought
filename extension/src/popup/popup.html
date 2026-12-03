@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Hold That Thought</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <main class="card" aria-live="polite">
+      <section id="ready" hidden>
+        <p class="status"><span class="marker idle" aria-hidden="true"></span>Ready</p>
+        <p class="hint" id="shortcut-line"></p>
+        <p class="hint" id="shortcut-missing" hidden>
+          No shortcut assigned. <a href="#" id="set-shortcut">Set a shortcut</a>
+        </p>
+        <div class="actions">
+          <button type="button" class="primary" id="capture">Hold this page</button>
+        </div>
+      </section>
+
+      <section id="held" hidden>
+        <p class="status"><span class="marker" aria-hidden="true"></span>Holding <span id="age"></span></p>
+        <p class="cue" id="cue"></p>
+        <p class="meta" id="title"></p>
+        <p class="meta host" id="host"></p>
+        <p class="link" id="link" hidden></p>
+        <div class="actions">
+          <button type="button" class="primary" id="reopen">Reopen</button>
+          <button type="button" id="forget">Forget</button>
+        </div>
+      </section>
+
+      <section id="choice" hidden>
+        <p class="status"><span class="marker" aria-hidden="true"></span>Holding</p>
+        <p class="cue" id="first-cue"></p>
+        <p class="status second">New capture</p>
+        <p class="cue second" id="second-cue"></p>
+        <div class="actions">
+          <button type="button" class="primary" id="keep">Keep the first</button>
+          <button type="button" id="replace">Replace</button>
+        </div>
+      </section>
+
+      <div id="notices" class="notices" role="status"></div>
+    </main>
+
+    <details class="settings">
+      <summary>Bar connection</summary>
+      <form id="bar-form" novalidate>
+        <label for="address">Address</label>
+        <input id="address" name="address" type="text" inputmode="url" autocomplete="off" spellcheck="false" />
+        <label for="password">Password <span class="muted">(for Wi-Fi)</span></label>
+        <input id="password" name="password" type="password" autocomplete="off" />
+        <div class="actions">
+          <button type="button" id="test">Test connection</button>
+          <button type="submit" class="primary" id="save">Save</button>
+        </div>
+        <p class="hint" id="bar-message" role="status"></p>
+      </form>
+    </details>
+    <script type="module" src="popup.js"></script>
+  </body>
+</html>

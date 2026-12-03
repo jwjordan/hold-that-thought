@@ -1,0 +1,109 @@
+/**
+ * Pure rendering decisions for the popup: state, shortcut and clock in, a plain description out.
+ * No DOM and no chrome.* here, so every case is testable in Node.
+ */
+import { normalizeAddress } from "../background/barClient.ts";
+import { DEFAULT_BAR_ADDRESS, type CompanionState, type LinkStatus } from "../shared/types.ts";
+
+/** Chrome's page for assigning extension shortcuts. */
+export const SHORTCUTS_URL = "chrome://extensions/shortcuts";
+/** The command name in manifest.json that main.ts listens for. */
+export const COMMAND_NAME = "hold-that-thought";
+
+export type View =
+  | { kind: "ready"; shortcut: string | null; notices: string[] }
+  | {
+      kind: "held";
+      cue: string;
+      title: string;
+      host: string;
+      age: string;
+      link: string | null;
+      notices: string[];
+    }
+  | { kind: "choice"; firstCue: string; secondCue: string; notices: string[] };
+
+const LINK_TEXT: Record<LinkStatus, string | null> = {
+  ok: "On your BUSY Bar",
+  "app-closed": "Open Hold That Thought on the bar",
+  waiting: "Waiting for the bar. Your thought is saved here.",
+  unknown: null,
+};
+
+export function linkText(status: LinkStatus): string | null {
+  return LINK_TEXT[status] ?? null;
+}
+
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
+
+/** "just now", "1 min ago", "1 h 5 min ago", "2 h ago", "yesterday", "3 days ago". Future times read "just now". */
+export function ageText(capturedAt: number, now: number): string {
+  const ms = Math.max(0, now - capturedAt);
+  if (ms < MINUTE) return "just now";
+  if (ms < HOUR) return `${Math.floor(ms / MINUTE)} min ago`;
+  if (ms < DAY) {
+    const h = Math.floor(ms / HOUR);
+    const m = Math.floor((ms % HOUR) / MINUTE);
+    return m === 0 ? `${h} h ago` : `${h} h ${m} min ago`;
+  }
+  const days = Math.floor(ms / DAY);
+  return days === 1 ? "yesterday" : `${days} days ago`;
+}
+
+export function hostOf(url: string): string {
+  try {
+    return new URL(url).hostname;
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * Builds what the popup shows. `shortcut` is what chrome.commands reports ("" or undefined when none is assigned).
+ * `error` is the error of the last response, shown before the state's notice.
+ */
+export function describe(
+  state: CompanionState,
+  shortcut: string | undefined,
+  now: number,
+  error: string | null = null,
+): View {
+  const notices: string[] = [];
+  if (error !== null && error !== "") notices.push(error);
+  if (state.notice !== null && state.notice !== "" && state.notice !== error) notices.push(state.notice);
+
+  if (state.thought === null) {
+    return { kind: "ready", shortcut: shortcut === undefined || shortcut === "" ? null : shortcut, notices };
+  }
+  if (state.pending !== null) {
+    return { kind: "choice", firstCue: state.thought.cue, secondCue: state.pending.cue, notices };
+  }
+  const t = state.thought;
+  return {
+    kind: "held",
+    cue: t.cue,
+    title: t.title,
+    host: hostOf(t.url),
+    age: ageText(t.capturedAt, now),
+    link: linkText(state.link.status),
+    notices,
+  };
+}
+
+export type AddressPlan =
+  | { ok: false; error: string }
+  | { ok: true; address: string; origin: string | null }; // origin: the permission pattern to request, or null
+
+/**
+ * Normalises what the user typed and says which optional host permission it needs. The default USB address is
+ * covered by host_permissions and needs none. The pattern has no port: Chrome match patterns cover every port.
+ */
+export function planAddress(raw: string): AddressPlan {
+  const address = normalizeAddress(raw);
+  if (address === null) return { ok: false, error: "Enter an http or https address, such as 192.168.1.20." };
+  const url = new URL(address);
+  if (url.origin === new URL(DEFAULT_BAR_ADDRESS).origin) return { ok: true, address, origin: null };
+  return { ok: true, address, origin: `${url.protocol}//${url.hostname}/*` };
+}
