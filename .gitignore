@@ -1,0 +1,6 @@
+.nested-loop/
+node_modules/
+dist/
+.DS_Store
+# private project brief, not part of the public repository
+hold-that-thought.html
