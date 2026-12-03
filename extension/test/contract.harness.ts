@@ -5,6 +5,7 @@
 import { initialState, step } from "../../bar/src/core/machine.ts";
 import type { BarState, Ctx, Effect, Persisted } from "../../bar/src/core/types.ts";
 import { viewOf, type ViewModel } from "../../bar/src/core/view.ts";
+import { localDay } from "../../bar/shared/datetime.ts";
 import { parseInbox, serializeOutbox } from "../../bar/shared/protocol.ts";
 import { Background } from "../src/background/background.ts";
 import type { Deps, Scheduler } from "../src/background/deps.ts";
@@ -52,12 +53,6 @@ export class ClockScheduler implements Scheduler {
     for (const q of due) q.fn();
     return true;
   }
-}
-
-function localDay(ms: number): string {
-  const d = new Date(ms);
-  const p = (n: number) => String(n).padStart(2, "0");
-  return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate());
 }
 
 /** The device: owns a BarState, polls inbox.json, honours wakeAt, writes outbox.json, keeps a flash record. */

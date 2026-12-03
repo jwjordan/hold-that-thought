@@ -16,7 +16,7 @@ import type {
   TabInfo,
   WindowInfo,
 } from "../src/background/deps.ts";
-import { BAR_APP_ID, STATE_KEY, type CompanionState } from "../src/shared/types.ts";
+import { BAR_APP_ID, DEFAULT_BAR_ADDRESS, STATE_KEY, type CompanionState } from "../src/shared/types.ts";
 
 export const DATA_DIR = deviceDataDir(BAR_APP_ID);
 export const INBOX_PATH = DATA_DIR + "/" + INBOX_FILE;
@@ -158,7 +158,7 @@ export class FakeBar {
   requests: { url: string; method: string; headers: Record<string, string> }[] = [];
   inboxWrites: string[] = [];
 
-  constructor(base = "http://10.0.4.20") {
+  constructor(base = DEFAULT_BAR_ADDRESS) {
     this.base = base;
   }
 

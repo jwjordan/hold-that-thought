@@ -89,6 +89,11 @@ export function sanitizeCue(input: string): string {
 
 type Obj = Record<string, unknown>;
 
+/** A plain JSON object: not null, not an array. */
+export function isObject(value: unknown): value is Obj {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 function asObject(text: string): Obj | null {
   let value: unknown;
   try {
@@ -96,17 +101,17 @@ function asObject(text: string): Obj | null {
   } catch {
     return null;
   }
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
-  return value as Obj;
+  return isObject(value) ? value : null;
 }
 
-function isCount(value: unknown): value is number {
-  return typeof value === "number" && Number.isFinite(value) && Number.isInteger(value) && value >= 0;
+/** A non-negative integer. */
+export function isCount(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0;
 }
 
 function readThought(value: unknown): Thought | null | undefined {
   if (value === null) return null;
-  if (typeof value !== "object" || Array.isArray(value)) return undefined;
+  if (!isObject(value)) return undefined;
   const t = value as Obj;
   if (!isValidId(t.id) || !isCount(t.capturedAt) || typeof t.cue !== "string") return undefined;
   const cue = sanitizeCue(t.cue);
@@ -116,7 +121,7 @@ function readThought(value: unknown): Thought | null | undefined {
 
 function readResult(value: unknown): ResumeResult | null | undefined {
   if (value === null) return null;
-  if (typeof value !== "object" || Array.isArray(value)) return undefined;
+  if (!isObject(value)) return undefined;
   const r = value as Obj;
   if (!isValidId(r.thoughtId) || !isValidId(r.requestId)) return undefined;
   if (r.outcome !== "reopened" && r.outcome !== "retry") return undefined;
@@ -125,7 +130,7 @@ function readResult(value: unknown): ResumeResult | null | undefined {
 
 function readRequest(value: unknown): ResumeRequest | null | undefined {
   if (value === null) return null;
-  if (typeof value !== "object" || Array.isArray(value)) return undefined;
+  if (!isObject(value)) return undefined;
   const r = value as Obj;
   if (!isValidId(r.thoughtId) || !isValidId(r.requestId) || !isCount(r.at)) return undefined;
   return { thoughtId: r.thoughtId, requestId: r.requestId, at: r.at };

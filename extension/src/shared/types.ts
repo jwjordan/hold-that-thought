@@ -2,7 +2,7 @@
  * State and message shapes shared by the background worker and the popup.
  * The sync documents themselves are defined once in bar/shared/protocol.ts.
  */
-import type { Outcome } from "../../../bar/shared/protocol.ts";
+import type { Outcome, ResumeResult } from "../../../bar/shared/protocol.ts";
 
 export type { Outcome };
 
@@ -44,7 +44,7 @@ export interface CompanionState {
   schemaVersion: 1;
   thought: ThoughtRecord | null;
   pending: ThoughtRecord | null; // a second capture waiting for Keep or Replace
-  lastResult: { thoughtId: string; requestId: string; outcome: Outcome } | null;
+  lastResult: ResumeResult | null;
   inboxSeq: number; // seq of the inbox snapshot last written (or to be written)
   inboxDirty: boolean; // the snapshot on the bar may not match the state
   link: { status: LinkStatus; lastOkAt: number | null };

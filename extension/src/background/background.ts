@@ -19,7 +19,7 @@ export class Background {
   constructor(deps: Deps) {
     this.deps = deps;
     this.store = new Store(deps.storage, deps.now, (s) => this.showBadge(s));
-    this.bar = new BarClient(deps.fetch, deps.barTimeoutMs ?? 2000);
+    this.bar = new BarClient(deps.fetch, deps.barTimeoutMs);
     this.engine = new SyncEngine(deps, this.store, this.bar);
     this.loop = new Loop({
       round: () => this.engine.round(),

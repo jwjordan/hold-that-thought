@@ -8,7 +8,7 @@ import { parsePersisted, serializePersisted, STORE_KEY } from "../core/persist.t
 import type { BarEvent, BarState, Ctx, Mode, StepResult } from "../core/types.ts";
 import { sameView, viewOf, type ViewModel } from "../core/view.ts";
 import { createRear, frontElements } from "../ui/screens.ts";
-import { createDrawQueue, type DrawPort } from "./draw.ts";
+import { createDrawQueue, errorText, type DrawPort } from "./draw.ts";
 import { createOutboxWriter, createPoller, type ReadResult, type TimerHandle, type Timers } from "./mailbox.ts";
 import { DEFAULTS, loadSettings, type Settings, type SettingsDocument } from "./settings.ts";
 
@@ -41,10 +41,6 @@ export interface Runtime {
   /** For tests. */
   readonly stopped: boolean;
   readonly state: BarState | null;
-}
-
-function errorText(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
 }
 
 export function createRuntime(deps: RuntimeDeps): Runtime {
@@ -153,8 +149,7 @@ export function createRuntime(deps: RuntimeDeps): Runtime {
     if (stopped) return;
     if (event.key === "back") {
       if (event.action !== "short") return;
-      if (state === null) stop();
-      else dispatch({ type: "back" });
+      if (state !== null) dispatch({ type: "back" });
       // The core always answers back with quit; this covers a step that failed.
       stop();
       return;

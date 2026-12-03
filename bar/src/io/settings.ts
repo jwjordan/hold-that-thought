@@ -2,6 +2,7 @@
  * The app's settings: read once at start, defaults on any failure. Pure apart from the injected `get`,
  * so tests can run it without a device. Field ids and defaults mirror src/appmeta/settings.json.
  */
+import { sanitizeCue } from "../../shared/protocol.ts";
 
 /** Must match "version" in appmeta/settings.json. */
 export const SETTINGS_VERSION = 1;
@@ -39,7 +40,8 @@ function pick(value: unknown, options: readonly string[], fallback: string): str
 /** Whitespace collapsed, non-printable ASCII replaced with "?", capped at ACTIVITY_MAX. */
 export function cleanActivity(value: unknown): string {
   if (typeof value !== "string") return "";
-  const s = value.replace(/\s+/g, " ").trim().replace(/[^\x20-\x7e]/g, "?");
+  // sanitizeCue applies the same rules with a longer cap (CUE_MAX > ACTIVITY_MAX), so capping again here is exact.
+  const s = sanitizeCue(value);
   return s.length > ACTIVITY_MAX ? s.slice(0, ACTIVITY_MAX).replace(/ +$/, "") : s;
 }
 

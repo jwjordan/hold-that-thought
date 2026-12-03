@@ -77,7 +77,7 @@ export class Loop {
     } catch (e) {
       this.o.log("round failed: " + (e instanceof Error ? e.name : "unknown"));
     }
-    let delay: number | null = ROUND_INTERVAL_MS;
+    let delay: number | null;
     try {
       delay = await this.o.nextDelay();
     } catch {
@@ -85,7 +85,7 @@ export class Loop {
     }
     this.inRound = false;
     if (delay !== null || this.again) {
-      this.schedule(this.again ? 0 : (delay ?? 0));
+      this.schedule(this.again || delay === null ? 0 : delay);
       return;
     }
     this.active = false;

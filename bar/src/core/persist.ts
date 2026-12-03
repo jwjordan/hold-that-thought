@@ -1,5 +1,5 @@
 /** The localStorage record for Hold That Thought: build, validate and serialize. */
-import { isValidId, sanitizeCue } from "../../shared/protocol.ts";
+import { isCount, isObject, isValidId, sanitizeCue } from "../../shared/protocol.ts";
 import type { BarState, Held, Persisted, Stats } from "./types.ts";
 
 export type { Persisted } from "./types.ts";
@@ -8,16 +8,6 @@ export const STORE_KEY = "htt.v1";
 /** Highest activity index: settings allow at most four activities. */
 const ACTIVITY_MAX = 3;
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
-
-type Obj = Record<string, unknown>;
-
-function isObj(value: unknown): value is Obj {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function isCount(value: unknown): value is number {
-  return typeof value === "number" && Number.isInteger(value) && value >= 0;
-}
 
 export function toPersisted(state: BarState): Persisted {
   const h = state.held;
@@ -35,7 +25,7 @@ export function toPersisted(state: BarState): Persisted {
 
 function readHeld(value: unknown): Held | null | undefined {
   if (value === null) return null;
-  if (!isObj(value)) return undefined;
+  if (!isObject(value)) return undefined;
   if (!isValidId(value.id) || typeof value.cue !== "string" || !isCount(value.since)) return undefined;
   if (typeof value.linked !== "boolean") return undefined;
   const cue = sanitizeCue(value.cue);
@@ -44,7 +34,7 @@ function readHeld(value: unknown): Held | null | undefined {
 }
 
 function readStats(value: unknown): Stats | undefined {
-  if (!isObj(value)) return undefined;
+  if (!isObject(value)) return undefined;
   if (typeof value.day !== "string" || !DAY_RE.test(value.day)) return undefined;
   if (!isCount(value.count) || !isCount(value.awayMs)) return undefined;
   return { day: value.day, count: value.count, awayMs: value.awayMs };
@@ -59,7 +49,7 @@ export function parsePersisted(text: string | null): Persisted | null {
   } catch {
     return null;
   }
-  if (!isObj(o) || o.v !== 1) return null;
+  if (!isObject(o) || o.v !== 1) return null;
   const held = readHeld(o.held);
   const stats = readStats(o.stats);
   if (held === undefined || stats === undefined) return null;

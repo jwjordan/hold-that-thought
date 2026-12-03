@@ -98,7 +98,7 @@ function clearHeld(s: BarState): void {
 
 function applyInbox(s: BarState, doc: Inbox, ctx: Ctx, f: Flags): void {
   s.linked = true;
-  if (doc.seq !== s.inboxSeq) s.inboxSeq = doc.seq;
+  s.inboxSeq = doc.seq;
   const held = s.held;
   const x = held !== null && held.linked ? held : null;
   const thought = doc.thought;
@@ -231,7 +231,7 @@ export function wakeAtOf(state: BarState, now: number): number | null {
   if (state.mode === "reopened" && state.banner !== null) consider(state.banner.until);
   const h = state.held;
   if (h !== null) {
-    const elapsed = now > h.since ? now - h.since : 0;
+    const elapsed = awayOf(h, now);
     consider(h.since + (Math.floor(elapsed / MINUTE_MS) + 1) * MINUTE_MS);
   }
   if (state.stats.count > 0 || state.stats.awayMs > 0) consider(nextMidnight(state.stats.day));
@@ -274,12 +274,15 @@ export function step(state: BarState, event: BarEvent, ctx: Ctx): StepResult {
   if (f.led) effects.push({ type: "led", color: LED_CAPTURE });
   const after = outboxOf(s, ctx);
   const emitOutbox = forceOutbox || !sameOutbox(before, after);
-  if (emitOutbox) s.outSeq = s.outSeq + 1;
+  if (emitOutbox) {
+    s.outSeq = s.outSeq + 1;
+    after.seq = s.outSeq;
+  }
   if (f.persist) {
     s.savedActivity = s.activity;
     effects.push({ type: "persist", data: toPersisted(s) });
   }
-  if (emitOutbox) effects.push({ type: "outbox", doc: f.quit ? { ...outboxOf(s, ctx), open: false } : outboxOf(s, ctx) });
+  if (emitOutbox) effects.push({ type: "outbox", doc: f.quit ? { ...after, open: false } : after });
   if (f.quit) effects.push({ type: "quit" });
   return { state: s, effects, wakeAt: wakeAtOf(s, ctx.now) };
 }
