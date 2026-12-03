@@ -213,6 +213,10 @@ export class FakeBar {
 /** Follows the bar app's rules from the brief, so whole conversations can be run. */
 export class BarActor {
   held: string | null = null;
+  /** The linked thought last dismissed here; kept until another thought is adopted. */
+  dismissedId: string | null = null;
+  /** False after close() wrote the closing document, until the app publishes again. */
+  open = true;
   seenSeq = 0;
   seq = 0;
   resume: ResumeRequest | null = null;
@@ -232,8 +236,9 @@ export class BarActor {
     const doc = text === undefined ? null : parseInbox(text);
     if (doc !== null && doc.seq !== this.seenSeq) {
       if (doc.thought !== null) {
-        if (doc.thought.id !== this.held) {
+        if (doc.thought.id !== this.held && doc.thought.id !== this.dismissedId) {
           this.held = doc.thought.id;
+          this.dismissedId = null;
           this.resume = null;
         }
       } else if (this.held !== null) {
@@ -261,23 +266,39 @@ export class BarActor {
   }
 
   dismiss(): void {
+    this.dismissedId = this.held;
     this.held = null;
     this.resume = null;
     this.publish();
   }
 
+  /** The app closes with Back: it writes its closing document. The next step() or publish() is the app open again. */
+  close(): void {
+    this.open = false;
+    this.write();
+  }
+
   publish(): void {
+    this.open = true;
+    this.write();
+  }
+
+  private write(): void {
     if (!this.bar.dirs.has(DATA_DIR)) this.bar.dirs.add(DATA_DIR);
     this.seq++;
     this.bar.files.set(
       OUTBOX_PATH,
-      serializeOutbox({ v: 1, seq: this.seq, app: "0.1.0", seenSeq: this.seenSeq, heldId: this.held, resume: this.resume }),
+      serializeOutbox({
+        v: 1, seq: this.seq, app: "0.1.0", open: this.open, seenSeq: this.seenSeq, heldId: this.held,
+        dismissedId: this.dismissedId, resume: this.resume,
+      }),
     );
   }
 
   /** The app restarted and lost its files and memory. */
   reset(): void {
     this.held = null;
+    this.dismissedId = null;
     this.seenSeq = 0;
     this.resume = null;
   }

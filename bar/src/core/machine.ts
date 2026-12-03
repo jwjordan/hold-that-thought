@@ -29,7 +29,7 @@ export function initialState(ctx: Ctx): BarState {
   };
 }
 
-/** The outbox document derived from the state, with the state's current `outSeq`. */
+/** The outbox document derived from the state, with the state's current `outSeq`. The app is open. */
 export function outboxOf(state: BarState, ctx: Ctx): Outbox {
   const h = state.held;
   const r = state.request;
@@ -37,8 +37,10 @@ export function outboxOf(state: BarState, ctx: Ctx): Outbox {
     v: 1,
     seq: state.outSeq,
     app: ctx.appVersion,
+    open: true,
     seenSeq: Math.max(state.inboxSeq, 0),
     heldId: h === null ? null : h.id,
+    dismissedId: state.dismissedId,
     resume: state.mode === "resuming" && h !== null && r !== null
       ? { thoughtId: h.id, requestId: r.requestId, at: r.sentAt }
       : null,
@@ -46,7 +48,8 @@ export function outboxOf(state: BarState, ctx: Ctx): Outbox {
 }
 
 function sameOutbox(a: Outbox, b: Outbox): boolean {
-  if (a.app !== b.app || a.seenSeq !== b.seenSeq || a.heldId !== b.heldId) return false;
+  if (a.app !== b.app || a.open !== b.open || a.seenSeq !== b.seenSeq || a.heldId !== b.heldId) return false;
+  if (a.dismissedId !== b.dismissedId) return false;
   const x = a.resume;
   const y = b.resume;
   if (x === null || y === null) return x === y;
@@ -255,7 +258,8 @@ export function step(state: BarState, event: BarEvent, ctx: Ctx): StepResult {
   const f: Flags = { persist: false, led: false, quit: false };
   let before: Outbox;
   let s: BarState;
-  let forceOutbox = false;
+  // Boot always announces the app; Back (closing) always writes the closing document.
+  let forceOutbox = event.type === "back";
   if (event.type === "boot") {
     s = normalize(restore(event.saved, ctx), ctx);
     before = outboxOf(s, ctx);
@@ -275,7 +279,7 @@ export function step(state: BarState, event: BarEvent, ctx: Ctx): StepResult {
     s.savedActivity = s.activity;
     effects.push({ type: "persist", data: toPersisted(s) });
   }
-  if (emitOutbox) effects.push({ type: "outbox", doc: outboxOf(s, ctx) });
+  if (emitOutbox) effects.push({ type: "outbox", doc: f.quit ? { ...outboxOf(s, ctx), open: false } : outboxOf(s, ctx) });
   if (f.quit) effects.push({ type: "quit" });
   return { state: s, effects, wakeAt: wakeAtOf(s, ctx.now) };
 }

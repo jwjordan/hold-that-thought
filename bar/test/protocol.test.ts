@@ -12,10 +12,10 @@ const full: Inbox = {
 };
 const empty: Inbox = { v: 1, seq: 0, thought: null, result: null };
 const outFull: Outbox = {
-  v: 1, seq: 2, app: "hold", seenSeq: 3, heldId: "t-1",
+  v: 1, seq: 2, app: "hold", open: true, seenSeq: 3, heldId: "t-1", dismissedId: "t-0",
   resume: { thoughtId: "t-1", requestId: "r_1", at: 1700000000001 },
 };
-const outEmpty: Outbox = { v: 1, seq: 0, app: "hold", seenSeq: 0, heldId: null, resume: null };
+const outEmpty: Outbox = { v: 1, seq: 0, app: "hold", open: false, seenSeq: 0, heldId: null, dismissedId: null, resume: null };
 
 function inbox(patch: Record<string, unknown>): string {
   return JSON.stringify({ ...full, ...patch });
@@ -35,6 +35,10 @@ test("inbox round trips, markup stays literal", () => {
 test("outbox round trips", () => {
   assert.deepEqual(parseOutbox(serializeOutbox(outFull)), outFull);
   assert.deepEqual(parseOutbox(serializeOutbox(outEmpty)), outEmpty);
+  assert.equal(parseOutbox(serializeOutbox(outFull))?.open, true);
+  assert.equal(parseOutbox(serializeOutbox(outEmpty))?.open, false);
+  assert.equal(parseOutbox(serializeOutbox(outFull))?.dismissedId, "t-0");
+  assert.equal(parseOutbox(serializeOutbox(outEmpty))?.dismissedId, null);
 });
 
 test("serialize is compact with interface key order", () => {
@@ -44,7 +48,7 @@ test("serialize is compact with interface key order", () => {
   );
   assert.equal(
     serializeOutbox(outEmpty),
-    '{"v":1,"seq":0,"app":"hold","seenSeq":0,"heldId":null,"resume":null}',
+    '{"v":1,"seq":0,"app":"hold","open":false,"seenSeq":0,"heldId":null,"dismissedId":null,"resume":null}',
   );
 });
 
@@ -90,6 +94,15 @@ test("outbox rejections", () => {
   assert.equal(parseOutbox(outbox({ heldId: "no way" })), null);
   assert.equal(parseOutbox(outbox({ heldId: undefined })), null);
   assert.equal(parseOutbox(outbox({ resume: undefined })), null);
+  assert.equal(parseOutbox(outbox({ open: undefined })), null);
+  assert.equal(parseOutbox(outbox({ open: null })), null);
+  assert.equal(parseOutbox(outbox({ open: 1 })), null);
+  assert.equal(parseOutbox(outbox({ open: "true" })), null);
+  assert.equal(parseOutbox(outbox({ dismissedId: undefined })), null);
+  assert.equal(parseOutbox(outbox({ dismissedId: "no way" })), null);
+  assert.equal(parseOutbox(outbox({ dismissedId: "" })), null);
+  assert.equal(parseOutbox(outbox({ dismissedId: "x".repeat(41) })), null);
+  assert.equal(parseOutbox(outbox({ dismissedId: 7 })), null);
   assert.equal(parseOutbox(outbox({ resume: { ...outFull.resume, at: -1 } })), null);
   assert.equal(parseOutbox(outbox({ resume: { ...outFull.resume, requestId: "!" } })), null);
   assert.equal(parseOutbox(outbox({ resume: { ...outFull.resume, thoughtId: "!" } })), null);

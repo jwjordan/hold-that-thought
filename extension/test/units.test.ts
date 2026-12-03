@@ -2,9 +2,11 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { parseInbox, type Outbox } from "../../bar/shared/protocol.ts";
 import { BarClient, normalizeAddress } from "../src/background/barClient.ts";
-import { Loop } from "../src/background/loop.ts";
+import { Loop, roundInterval } from "../src/background/loop.ts";
 import { restore } from "../src/background/restore.ts";
-import { bumped, inboxOf, plan, RESYNC_AFTER_MS } from "../src/background/sync.ts";
+import {
+  bumped, inboxOf, NO_TRACK, plan, READ_BACK_EVERY_MS, RESYNC_AFTER_MS, SILENT_AFTER_MS,
+} from "../src/background/sync.ts";
 import { defaultState, type CompanionState, type ThoughtRecord } from "../src/shared/types.ts";
 import { FakeBar, FakeBrowser, FakeScheduler, INBOX_PATH } from "./fakes.ts";
 
@@ -27,25 +29,29 @@ function held(over: Partial<CompanionState> = {}): CompanionState {
 }
 const ob = (over: Partial<Outbox> = {}): { kind: "ok"; outbox: Outbox } => ({
   kind: "ok",
-  outbox: { v: 1, seq: 1, app: "1", seenSeq: 10, heldId: "t1", resume: null, ...over },
+  outbox: { v: 1, seq: 1, app: "1", open: true, seenSeq: 10, heldId: "t1", dismissedId: null, resume: null, ...over },
 });
+const track = (mismatchSince: number | null, readBackAt: number | null = null) => ({ mismatchSince, readBackAt });
 
 // --- plan ---
 
 test("plan: unreachable means waiting and nothing else", () => {
-  assert.deepEqual(plan(held({ inboxDirty: true }), { kind: "unreachable" }, T, 5), {
-    link: "waiting", restore: null, dismiss: false, write: false, mismatchSince: 5,
+  assert.deepEqual(plan(held({ inboxDirty: true }), { kind: "unreachable" }, T, track(5)), {
+    link: "waiting", restore: null, dismiss: false, write: false, readBack: false, track: track(5),
   });
 });
 
-test("plan: app closed writes only when dirty", () => {
+test("plan: app closed (no valid outbox) writes only when dirty", () => {
   assert.equal(plan(held(), { kind: "app-closed" }, T).write, false);
   assert.equal(plan(held({ inboxDirty: true }), { kind: "app-closed" }, T).write, true);
   assert.equal(plan(held(), { kind: "app-closed" }, T).link, "app-closed");
+  assert.equal(plan(held(), { kind: "app-closed" }, T, track(T - 60_000)).readBack, false);
 });
 
 test("plan: in sync, nothing to do", () => {
-  assert.deepEqual(plan(held(), ob(), T), { link: "ok", restore: null, dismiss: false, write: false, mismatchSince: null });
+  assert.deepEqual(plan(held(), ob(), T), {
+    link: "ok", restore: null, dismiss: false, write: false, readBack: false, track: NO_TRACK,
+  });
 });
 
 test("plan: dirty writes", () => {
@@ -66,26 +72,51 @@ test("plan: answered, stale, busy or nothing held: no restore", () => {
   assert.equal(plan(held({ thought: null }), ob({ resume: r }), T).restore, null);
 });
 
-test("plan: dismissal needs heldId null, matching seenSeq, a thought, clean, idle", () => {
-  assert.equal(plan(held(), ob({ heldId: null }), T).dismiss, true);
-  assert.equal(plan(held(), ob({ heldId: null, seenSeq: 9 }), T).dismiss, false);
-  assert.equal(plan(held({ inboxDirty: true }), ob({ heldId: null }), T).dismiss, false);
-  assert.equal(plan(held({ thought: null }), ob({ heldId: null }), T).dismiss, false);
-  assert.equal(plan(held({ restoring: { thoughtId: "t1", requestId: "r", source: "bar" } }), ob({ heldId: null }), T).dismiss, false);
+test("plan: dismissal is exactly dismissedId naming the held thought, with no restore in flight", () => {
+  assert.equal(plan(held(), ob({ heldId: null, dismissedId: "t1" }), T).dismiss, true);
+  assert.equal(plan(held(), ob({ heldId: null, dismissedId: "t1", seenSeq: 9 }), T).dismiss, true, "seq plays no part");
+  assert.equal(plan(held({ inboxDirty: true }), ob({ heldId: null, dismissedId: "t1" }), T).dismiss, true);
+  assert.equal(plan(held(), ob({ heldId: null, dismissedId: "t1", open: false }), T).dismiss, true);
+  assert.equal(plan(held(), ob({ heldId: null }), T).dismiss, false, "nothing held on the bar is no dismissal");
+  assert.equal(plan(held(), ob({ heldId: null, dismissedId: "t0" }), T).dismiss, false, "an older thought");
+  assert.equal(plan(held({ thought: null }), ob({ heldId: null, dismissedId: "t1" }), T).dismiss, false);
+  const restoring = held({ restoring: { thoughtId: "t1", requestId: "r", source: "bar" } });
+  assert.equal(plan(restoring, ob({ heldId: null, dismissedId: "t1" }), T).dismiss, false);
   const r = { thoughtId: "t1", requestId: "r1", at: T };
-  assert.equal(plan(held(), ob({ heldId: null, resume: r }), T).dismiss, false, "a restore wins over dismissal");
+  assert.equal(plan(held(), ob({ dismissedId: "t1", resume: r }), T).dismiss, false, "a restore wins over dismissal");
 });
 
-test("plan: seenSeq mismatch rewrites only after more than 5 s", () => {
+test("plan: link is app-closed when the outbox says the app closed", () => {
+  assert.equal(plan(held(), ob({ open: false }), T).link, "app-closed");
+  assert.equal(plan(held({ thought: null, inboxDirty: true }), ob({ open: false }), T).write, true);
+});
+
+test("plan: seenSeq mismatch reads inbox.json back after more than 5 s, then at most every 30 s", () => {
   const s = held();
-  const p1 = plan(s, ob({ seenSeq: 0 }), T, null);
-  assert.equal(p1.write, false);
-  assert.equal(p1.mismatchSince, T);
-  assert.equal(plan(s, ob({ seenSeq: 0 }), T + RESYNC_AFTER_MS, T).write, false);
-  const p2 = plan(s, ob({ seenSeq: 0 }), T + RESYNC_AFTER_MS + 1, T);
-  assert.equal(p2.write, true);
-  assert.equal(p2.mismatchSince, null);
-  assert.equal(plan(s, ob(), T + 99_999, T).mismatchSince, null, "a match resets the timer");
+  const p1 = plan(s, ob({ seenSeq: 0 }), T);
+  assert.equal(p1.readBack, false);
+  assert.deepEqual(p1.track, track(T));
+  assert.equal(plan(s, ob({ seenSeq: 0 }), T + RESYNC_AFTER_MS, track(T)).readBack, false);
+  const p2 = plan(s, ob({ seenSeq: 0 }), T + RESYNC_AFTER_MS + 1, track(T));
+  assert.equal(p2.readBack, true);
+  assert.equal(p2.write, false, "reading back is not writing");
+  assert.deepEqual(p2.track, track(T, T + RESYNC_AFTER_MS + 1));
+  const at = T + RESYNC_AFTER_MS + 1;
+  assert.equal(plan(s, ob({ seenSeq: 0 }), at + READ_BACK_EVERY_MS - 1, p2.track).readBack, false);
+  const p3 = plan(s, ob({ seenSeq: 0 }), at + READ_BACK_EVERY_MS, p2.track);
+  assert.equal(p3.readBack, true);
+  assert.deepEqual(p3.track, track(T, at + READ_BACK_EVERY_MS));
+  assert.equal(plan(held({ inboxDirty: true }), ob({ seenSeq: 0 }), T + 99_999, track(T)).readBack, false, "dirty writes anyway");
+  assert.deepEqual(plan(s, ob(), T + 99_999, p3.track).track, NO_TRACK, "a match resets the timer");
+});
+
+test("plan: a held, clean snapshot not echoed for more than 10 s means the app is closed", () => {
+  const s = held();
+  assert.equal(plan(s, ob({ seenSeq: 0 }), T + SILENT_AFTER_MS, track(T)).link, "ok");
+  assert.equal(plan(s, ob({ seenSeq: 0 }), T + SILENT_AFTER_MS + 1, track(T)).link, "app-closed");
+  assert.equal(plan(held({ inboxDirty: true }), ob({ seenSeq: 0 }), T + 60_000, track(T)).link, "ok", "not while dirty");
+  assert.equal(plan(held({ thought: null }), ob({ seenSeq: 0 }), T + 60_000, track(T)).link, "ok", "not without a thought");
+  assert.equal(plan(s, ob(), T + 60_000, track(T)).link, "ok", "echoed");
 });
 
 test("inbox snapshot is derived from the state and carries no URL or title", () => {
@@ -211,30 +242,63 @@ test("loop: one round at a time, every second while needed, then stops; a kick w
       await new Promise((r) => setImmediate(r));
       concurrent--;
     },
-    needsPolling: async () => need,
+    nextDelay: async () => (need ? 1000 : null),
     scheduler: sched,
     keepAlive: () => {},
     onRunning: (r) => running.push(r),
     log: () => {},
   });
   loop.kick();
-  loop.kick();
+  loop.kick(); // arrives during the first round: one more round at once, not a second concurrent one
   await new Promise((r) => setTimeout(r, 5));
   assert.equal(rounds, 1);
-  assert.equal(sched.timeouts[0]!.ms, 1000);
+  assert.equal(sched.timeouts[0]!.ms, 0);
   assert.equal(sched.intervals.size, 1, "keep-alive runs");
   sched.runPending();
   await new Promise((r) => setTimeout(r, 5));
   assert.equal(rounds, 2);
+  assert.equal(sched.timeouts[0]!.ms, 1000);
+  sched.runPending();
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(rounds, 3);
   need = false;
   sched.runPending();
   loop.kick(); // arrives while the last round runs
   await new Promise((r) => setTimeout(r, 5));
   sched.runPending();
   await new Promise((r) => setTimeout(r, 5));
-  assert.equal(rounds, 4);
+  assert.equal(rounds, 5);
   assert.equal(loop.running, false);
   assert.equal(sched.intervals.size, 0, "keep-alive stopped");
   assert.equal(maxConcurrent, 1);
   assert.deepEqual(running, [true, false]);
+});
+
+test("loop: the delay follows the link; a kick between rounds goes at once and only once", async () => {
+  assert.deepEqual(
+    (["ok", "unknown", "app-closed", "waiting"] as const).map(roundInterval),
+    [1000, 1000, 3000, 5000],
+  );
+  const sched = new FakeScheduler();
+  let rounds = 0;
+  const loop = new Loop({
+    round: async () => {
+      rounds++;
+    },
+    nextDelay: async () => 5000,
+    scheduler: sched,
+    keepAlive: () => {},
+    onRunning: () => {},
+    log: () => {},
+  });
+  loop.kick();
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(rounds, 1);
+  assert.deepEqual(sched.timeouts.map((t) => t.ms), [5000]);
+  loop.kick(); // a capture while waiting 5 s
+  assert.deepEqual(sched.timeouts.map((t) => t.ms), [5000, 0]);
+  sched.runPending(); // the fake cannot clear timers: the stale 5 s timer must not run a round
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(rounds, 2);
+  assert.deepEqual(sched.timeouts.map((t) => t.ms), [5000]);
 });

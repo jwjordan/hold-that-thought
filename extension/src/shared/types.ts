@@ -27,8 +27,8 @@ export interface ThoughtRecord {
 }
 
 export type LinkStatus = "unknown" | "ok" | "app-closed" | "waiting";
-// ok: outbox read and current. app-closed: the bar answers but there is no outbox or it is not advancing.
-// waiting: the bar does not answer.
+// ok: the app is running and answers. app-closed: the bar answers but the outbox is missing or invalid, says the app
+// closed (open: false), or has not echoed our clean snapshot's seq for more than 10 s. waiting: the bar does not answer.
 
 /**
  * A restore that was started and has not been recorded yet. Persisted before the tab is touched so that a
@@ -66,8 +66,9 @@ export type Request =
 export type Response = { ok: true; state: CompanionState } | { ok: false; error: string; state: CompanionState };
 
 /**
- * A fresh state. `inboxSeq` starts from the clock (whole seconds) rather than 0 so an old outbox.json left on the
- * bar by an earlier install cannot report a seenSeq equal to ours and read as a dismissal.
+ * A fresh state. `inboxSeq` starts from the clock (whole seconds) rather than 0. Dismissal no longer depends on it,
+ * but liveness and the rewrite rule do: an old outbox.json left on the bar by an earlier install must not report a
+ * seenSeq equal to ours, or an unapplied snapshot would look applied and a closed app would look alive.
  */
 export function defaultState(now: number): CompanionState {
   return {

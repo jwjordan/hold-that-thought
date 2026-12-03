@@ -10,7 +10,11 @@ import { deferred, FakeTimers, settle } from "./io.fakes.ts";
 
 const INBOX = JSON.stringify({ v: 1, seq: 4, thought: { id: "tA", capturedAt: 1_000_000, cue: "Check West renewals" }, result: null });
 
-function harness(opts: { inbox?: () => Promise<ReadResult>; settings?: () => Promise<{ version: number; values: Record<string, unknown> }> } = {}) {
+function harness(opts: {
+  inbox?: () => Promise<ReadResult>;
+  settings?: () => Promise<{ version: number; values: Record<string, unknown> }>;
+  write?: (text: string) => Promise<unknown>;
+} = {}) {
   const t = new FakeTimers();
   let handler: ((e: BusyInputEvent) => void) | null = null;
   let unbound = 0;
@@ -37,7 +41,7 @@ function harness(opts: { inbox?: () => Promise<ReadResult>; settings?: () => Pro
     readInbox: opts.inbox ?? (() => Promise.resolve({ kind: "missing" })),
     writeOutbox: (text) => {
       outbox.push(text);
-      return Promise.resolve();
+      return opts.write === undefined ? Promise.resolve() : opts.write(text);
     },
     draw: (elements, led) => {
       draws.push({ elements, led });
@@ -79,6 +83,46 @@ test("boot reads the inbox before the first frame and writes the outbox", async 
   assert.equal(parseOutbox(h.outbox[0]!)?.heldId, "tA");
   assert.ok(h.draws[0]!.elements.every((e) => e.type !== "text" || e.display === "back" || e.text === "IN CHAT"));
   h.rt.stop();
+});
+
+test("Back writes the closing document (open false) after stop", async () => {
+  const h = harness({ inbox: () => Promise.resolve({ kind: "ok", text: INBOX }) });
+  h.rt.start();
+  await settle();
+  assert.equal(parseOutbox(h.outbox[h.outbox.length - 1]!)?.open, true);
+  h.press("back");
+  await settle();
+  assert.equal(h.rt.stopped, true);
+  const last = h.outbox[h.outbox.length - 1]!;
+  assert.ok(last.includes('"open":false'), last);
+  assert.equal(parseOutbox(last)?.heldId, "tA");
+});
+
+test("Back while an outbox write is in flight still writes the closing document last", async () => {
+  const gates: Array<() => void> = [];
+  let slow = false;
+  const h = harness({
+    inbox: () => Promise.resolve({ kind: "ok", text: INBOX }),
+    write: () => (slow ? new Promise<void>((r) => gates.push(r)) : Promise.resolve()),
+  });
+  h.rt.start();
+  await settle();
+  slow = true;
+  h.press("start"); // a linked thought: resuming, so an outbox write starts and hangs
+  await settle();
+  assert.equal(parseOutbox(h.outbox[h.outbox.length - 1]!)?.resume?.thoughtId, "tA");
+  h.press("back");
+  await settle();
+  assert.equal(h.rt.stopped, true);
+  assert.equal(h.outbox.length, 2, "the closing document waits behind the write in flight");
+  gates.shift()!();
+  await settle();
+  assert.equal(h.outbox.length, 3);
+  const last = h.outbox[h.outbox.length - 1]!;
+  assert.ok(last.includes('"open":false'), last);
+  gates.shift()?.();
+  await settle();
+  assert.equal(h.outbox.length, 3, "nothing written after the closing document");
 });
 
 test("a slow first read boots without the inbox after 1.5 s", async () => {

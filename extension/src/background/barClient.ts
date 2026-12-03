@@ -12,6 +12,11 @@ export type OutboxResult =
   | { kind: "missing" } // the bar answered but there is no valid outbox
   | { kind: "unreachable" };
 
+export type InboxReadResult =
+  | { kind: "ok"; text: string }
+  | { kind: "missing" } // the bar answered but there is no inbox.json
+  | { kind: "unreachable" };
+
 export type WriteResult = { ok: true } | { ok: false; reason: "unreachable" | "rejected" };
 
 export const DATA_DIR = deviceDataDir(BAR_APP_ID);
@@ -83,6 +88,14 @@ export class BarClient {
     if (!res.ok) return { kind: "missing" };
     const outbox = parseOutbox(res.text);
     return outbox === null ? { kind: "missing" } : { kind: "ok", outbox };
+  }
+
+  /** Reads inbox.json back as text, to check it before deciding to rewrite it. */
+  async readInbox(cfg: BarConfig): Promise<InboxReadResult> {
+    const res = await this.callText(cfg, "GET", "/api/storage/read", DATA_DIR + "/" + INBOX_FILE);
+    if (res === null) return { kind: "unreachable" };
+    if (!res.ok) return { kind: "missing" };
+    return { kind: "ok", text: res.text };
   }
 
   /** Writes inbox.json; a rejected write is retried once after creating the folder. */

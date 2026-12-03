@@ -136,9 +136,15 @@ export class BarDevice {
   restart(): void {
     this.boot();
   }
+  /** The app dies without closing cleanly (driver stopped): its last outbox stays as it was. */
   quit(): void {
     this.state = null;
     this.wakeAt = null;
+  }
+  /** Back on the bar: the app writes its closing document (open false) and quits. */
+  back(): void {
+    this.apply({ type: "back" });
+    this.quit();
   }
   /** Flash and files lost; the app is started again from nothing. */
   wipe(): void {

@@ -54,8 +54,12 @@ export interface Outbox {
   v: 1;
   seq: number;
   app: string;
+  /** False only in the document the app writes as it closes. */
+  open: boolean;
   seenSeq: number;
   heldId: string | null;
+  /** The linked thought the owner last dismissed on the bar, if any. */
+  dismissedId: string | null;
   resume: ResumeRequest | null;
 }
 
@@ -142,10 +146,14 @@ export function parseOutbox(text: string): Outbox | null {
   const o = asObject(text);
   if (o === null || o.v !== 1 || !isCount(o.seq) || !isCount(o.seenSeq)) return null;
   if (typeof o.app !== "string" || o.app.length < 1 || o.app.length > 32) return null;
+  if (typeof o.open !== "boolean") return null;
   if (o.heldId !== null && !isValidId(o.heldId)) return null;
+  if (o.dismissedId !== null && !isValidId(o.dismissedId)) return null;
   const resume = readRequest(o.resume);
   if (resume === undefined) return null;
-  return { v: 1, seq: o.seq, app: o.app, seenSeq: o.seenSeq, heldId: o.heldId, resume };
+  return {
+    v: 1, seq: o.seq, app: o.app, open: o.open, seenSeq: o.seenSeq, heldId: o.heldId, dismissedId: o.dismissedId, resume,
+  };
 }
 
 /** Serializes the inbox as compact JSON. Called by the computer. */
@@ -167,8 +175,10 @@ export function serializeOutbox(doc: Outbox): string {
     v: doc.v,
     seq: doc.seq,
     app: doc.app,
+    open: doc.open,
     seenSeq: doc.seenSeq,
     heldId: doc.heldId,
+    dismissedId: doc.dismissedId,
     resume: r === null ? null : { thoughtId: r.thoughtId, requestId: r.requestId, at: r.at },
   });
 }

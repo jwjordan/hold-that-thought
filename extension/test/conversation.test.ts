@@ -287,19 +287,21 @@ test("10b. dismissal on the bar clears the computer record", async () => {
   assert.equal(w.browser.created.length + w.browser.activateCalls.length, 0);
 });
 
-test("10c. an outbox read before the write of the current seq completed is not a dismissal", async () => {
+test("10c. a stale outbox that names our seq with nothing held is not a dismissal", async () => {
   const w = makeWorld();
   openPage(w);
   w.browser.selection = "fresh";
   await w.bg.handle({ type: "capture" });
   const seq = w.storage.state().inboxSeq;
   // A stale outbox (say from an earlier install) that happens to name our seq with nothing held.
-  w.bar.files.set(OUTBOX_PATH, serializeOutbox({ v: 1, seq: 3, app: "0.1.0", seenSeq: seq, heldId: null, resume: null }));
+  w.bar.files.set(
+    OUTBOX_PATH,
+    serializeOutbox({ v: 1, seq: 3, app: "0.1.0", open: true, seenSeq: seq, heldId: null, dismissedId: null, resume: null }),
+  );
   await w.bg.engine.round(); // reads that outbox, then writes the inbox
+  await w.bg.engine.round();
   assert.notEqual(w.storage.state().thought, null);
   assert.equal(w.storage.state().inboxDirty, false);
-  // In-worker ordering guard: a read that started before the write finished does not count.
-  assert.equal(w.bg.engine.readFollowsWrite(seq, 1), false);
 });
 
 test("10d. a fresh state starts its seq from the clock, so a stale outbox with a small seenSeq is no dismissal", async () => {
@@ -307,7 +309,7 @@ test("10d. a fresh state starts its seq from the clock, so a stale outbox with a
   assert.ok(w.storage.data.size === 0);
   const s = await w.bg.store.read();
   assert.equal(s.inboxSeq, Math.floor(w.clock.t / 1000));
-  w.bar.files.set(OUTBOX_PATH, serializeOutbox({ v: 1, seq: 9, app: "0.1.0", seenSeq: 1, heldId: null, resume: null }));
+  w.bar.files.set(OUTBOX_PATH, serializeOutbox({ v: 1, seq: 9, app: "0.1.0", open: true, seenSeq: 1, heldId: null, dismissedId: null, resume: null }));
   openPage(w);
   await w.bg.handle({ type: "capture" });
   for (let i = 0; i < 3; i++) await w.bg.engine.round();

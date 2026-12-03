@@ -25,4 +25,4 @@ It talks to the bar over the USB cable, or over Wi-Fi with the bar's address and
 
 ## Privacy
 
-From your browser the bar receives the cue text, a capture time and an id: never the page address, title or history. The companion talks only to your bar; nothing goes to the internet. The bar forgets the cue when you resume or forget the thought.
+From your browser the bar gets the cue, a capture time and an id, never the address or history. The title is sent only when it is the cue (nothing selected). The companion talks only to your bar. The bar forgets the cue once you resume or forget it.

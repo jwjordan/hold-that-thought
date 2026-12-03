@@ -1,25 +1,41 @@
-import { serializeInbox, type Inbox, type Outbox, type ResumeRequest } from "../../../bar/shared/protocol.ts";
+import { parseInbox, serializeInbox, type Inbox, type Outbox, type ResumeRequest } from "../../../bar/shared/protocol.ts";
 import type { CompanionState, LinkStatus, Outcome } from "../shared/types.ts";
 import type { BarClient } from "./barClient.ts";
 import type { Deps } from "./deps.ts";
 import { restore } from "./restore.ts";
 import type { Store } from "./store.ts";
 
-/** How long the outbox may show a seenSeq other than ours before the inbox is rewritten. */
+/** How long the outbox may show a seenSeq other than ours before inbox.json is read back and checked. */
 export const RESYNC_AFTER_MS = 5000;
+/** While the mismatch lasts, inbox.json is read back at most this often. Reads are cheap; writes wear the flash. */
+export const READ_BACK_EVERY_MS = 30_000;
+/** A clean snapshot not echoed in seenSeq for longer than this means the app is not running. */
+export const SILENT_AFTER_MS = 10_000;
 
 export type BarRead = { kind: "ok"; outbox: Outbox } | { kind: "app-closed" } | { kind: "unreachable" };
+
+/** Per-worker memory carried from one plan() call to the next. */
+export interface Track {
+  /** When the current seenSeq mismatch was first seen. */
+  mismatchSince: number | null;
+  /** When inbox.json was last read back during this mismatch. */
+  readBackAt: number | null;
+}
+
+export const NO_TRACK: Track = { mismatchSince: null, readBackAt: null };
 
 export interface Plan {
   link: LinkStatus;
   /** Run a restore for this request. */
   restore: ResumeRequest | null;
-  /** The owner dismissed the thought on the bar. */
+  /** The owner dismissed the held thought on the bar. */
   dismiss: boolean;
-  /** Write the inbox this round (also written whenever the state is dirty after the round's changes). */
+  /** The snapshot is dirty and is written this round. */
   write: boolean;
-  /** When the current seenSeq mismatch was first seen; carry into the next plan() call. */
-  mismatchSince: number | null;
+  /** Read inbox.json back and rewrite it only if it is missing, invalid or not the snapshot of the state. */
+  readBack: boolean;
+  /** Carry into the next plan() call. */
+  track: Track;
 }
 
 /** The inbox snapshot, always derived from the state. */
@@ -33,13 +49,13 @@ export function inboxOf(s: CompanionState): Inbox {
   };
 }
 
-/** Pure planner for one round. */
-export function plan(state: CompanionState, read: BarRead, now: number, mismatchSince: number | null = null): Plan {
+/** Pure planner for one round. The snapshot is written whenever it is dirty; the plan says what else to do. */
+export function plan(state: CompanionState, read: BarRead, now: number, track: Track = NO_TRACK): Plan {
   if (read.kind === "unreachable") {
-    return { link: "waiting", restore: null, dismiss: false, write: false, mismatchSince };
+    return { link: "waiting", restore: null, dismiss: false, write: false, readBack: false, track };
   }
   if (read.kind === "app-closed") {
-    return { link: "app-closed", restore: null, dismiss: false, write: state.inboxDirty, mismatchSince: null };
+    return { link: "app-closed", restore: null, dismiss: false, write: state.inboxDirty, readBack: false, track: NO_TRACK };
   }
   const o = read.outbox;
   const held = state.thought;
@@ -55,33 +71,43 @@ export function plan(state: CompanionState, read: BarRead, now: number, mismatch
     toRestore = o.resume;
   }
   const dismiss = toRestore === null && isDismissal(state, o);
-  let since: number | null = null;
-  let stale = false;
+
+  let next: Track = NO_TRACK;
+  let readBack = false;
+  let silent = false;
   if (o.seenSeq !== state.inboxSeq) {
-    since = mismatchSince ?? now;
-    if (now - since > RESYNC_AFTER_MS) {
-      stale = true;
-      since = null;
+    const since = track.mismatchSince ?? now;
+    let readBackAt = track.mismatchSince === null ? null : track.readBackAt;
+    if (
+      !state.inboxDirty &&
+      now - since > RESYNC_AFTER_MS &&
+      (readBackAt === null || now - readBackAt >= READ_BACK_EVERY_MS)
+    ) {
+      readBack = true;
+      readBackAt = now;
     }
+    next = { mismatchSince: since, readBackAt };
+    silent = held !== null && !state.inboxDirty && now - since > SILENT_AFTER_MS;
   }
-  return { link: "ok", restore: toRestore, dismiss, write: state.inboxDirty || stale, mismatchSince: since };
+  const link: LinkStatus = !o.open || silent ? "app-closed" : "ok";
+  return { link, restore: toRestore, dismiss, write: state.inboxDirty, readBack, track: next };
 }
 
-/** The owner cleared the thought on the bar after applying our latest snapshot. */
+/** The owner dismissed the held thought on the bar: the outbox names it, and no restore is in flight. */
 export function isDismissal(state: CompanionState, o: Outbox): boolean {
-  return (
-    o.heldId === null &&
-    o.seenSeq === state.inboxSeq &&
-    state.thought !== null &&
-    !state.inboxDirty &&
-    state.restoring === null
-  );
+  return state.thought !== null && o.dismissedId === state.thought.thoughtId && state.restoring === null;
 }
 
 /** A state change that the bar must see: bump the seq and mark the snapshot dirty. */
 export function bumped(s: CompanionState, change: Partial<CompanionState>): CompanionState {
   const next = s.inboxSeq + 1;
   return { ...s, ...change, inboxSeq: Number.isSafeInteger(next) ? next : 1, inboxDirty: true };
+}
+
+/** The inbox text in canonical form, or null when it is not a valid inbox. */
+function serializeOf(text: string): string | null {
+  const doc = parseInbox(text);
+  return doc === null ? null : serializeInbox(doc);
 }
 
 /** The driver: runs rounds against the bar and restores against the browser. One per worker. */
@@ -91,12 +117,8 @@ export class SyncEngine {
   private readonly bar: BarClient;
   /** True while this worker runs a restore; a persisted marker without it belongs to a dead worker. */
   private inFlight = false;
-  private mismatchSince: number | null = null;
+  private track: Track = NO_TRACK;
   private running: Promise<void> | null = null;
-  /** Orders outbox reads against inbox writes within this worker. */
-  private ops = 0;
-  /** The last inbox write this worker completed, and when (in ops). */
-  private lastWrite: { seq: number; op: number } | null = null;
 
   constructor(deps: Deps, store: Store, bar: BarClient) {
     this.deps = deps;
@@ -134,32 +156,34 @@ export class SyncEngine {
   private async doRound(): Promise<void> {
     const s = await this.update(() => null);
     if (s.thought === null && !s.inboxDirty && s.restoring === null) return;
-    const readOp = ++this.ops;
     const read = await this.readBar(s);
     const now = this.deps.now();
-    const p = plan(s, read, now, this.mismatchSince);
-    this.mismatchSince = p.mismatchSince;
+    const p = plan(s, read, now, this.track);
+    this.track = p.track;
     await this.setLink(p.link, now);
     if (read.kind === "unreachable") return;
     if (p.restore !== null) await this.runRestore(p.restore, "bar");
     if (p.dismiss && read.kind === "ok") {
       const o = read.outbox;
       await this.update((cur) => {
-        if (!isDismissal(cur, o) || !this.readFollowsWrite(cur.inboxSeq, readOp)) return null;
+        if (!isDismissal(cur, o)) return null;
         this.deps.log("dismissed on bar " + (cur.thought?.thoughtId ?? ""));
         return bumped(cur, { thought: null, lastResult: null });
       });
     }
-    await this.flush(p.write, read.kind === "ok" ? read.outbox.seenSeq : null);
+    const force = p.readBack && (await this.inboxIsWrong());
+    await this.flush(force, read.kind === "ok" ? read.outbox.seenSeq : null);
   }
 
-  /**
-   * True when an outbox read that started at readOp came after the successful write of seq. A clean (not dirty)
-   * snapshot written by an earlier worker was written before this worker existed, so any read here follows it.
-   */
-  readFollowsWrite(seq: number, readOp: number): boolean {
-    const w = this.lastWrite;
-    return w === null || w.seq !== seq || readOp > w.op;
+  /** Reads inbox.json back: true when it is missing, invalid or not the snapshot of the current state. */
+  private async inboxIsWrong(): Promise<boolean> {
+    const s = await this.update(() => null);
+    const r = await this.bar.readInbox(s.bar);
+    if (r.kind === "unreachable") return false;
+    const expected = serializeInbox(inboxOf(s));
+    const wrong = r.kind === "missing" || (r.text !== expected && serializeOf(r.text) !== expected);
+    this.deps.log("inbox read back: " + (wrong ? "wrong, rewriting" : "correct"));
+    return wrong;
   }
 
   /** Reads the outbox; when there is none, asks whether a bar answers at all. */
@@ -193,7 +217,6 @@ export class SyncEngine {
       if (r.reason === "unreachable") await this.setLink("waiting", this.deps.now());
       return;
     }
-    this.lastWrite = { seq: doc.seq, op: ++this.ops };
     this.deps.log("inbox written seq " + doc.seq);
     await this.update((cur) => (cur.inboxDirty && cur.inboxSeq === doc.seq ? { ...cur, inboxDirty: false } : null));
   }

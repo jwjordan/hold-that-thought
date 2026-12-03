@@ -63,10 +63,13 @@ Turn on HTTP access in the bar's web interface and note its address and password
 The companion and the app share two JSON files in the app's data folder on the bar, `/ext/apps_data/js_apps/app.jwjordan.hold_that_thought/`. The companion writes them through the bar's HTTP storage API; the app sees the same folder as `/ext/data/`.
 
 - `inbox.json` is written only by the companion: the held thought and the answer to the last resume request.
-- `outbox.json` is written only by the app: what it has read, what it holds and any resume request.
+- `outbox.json` is written only by the app: whether it is open, the last inbox `seq` it has read (`seenSeq`), what it holds, the linked thought you last dismissed on the bar, and any resume request.
 - Every write replaces the whole file with a complete snapshot, so a repeated or late write does no harm, and a half-written file is ignored and read again on the next poll.
 - Pressing Start writes a `resume` with a new `requestId`. The companion tries to bring the tab forward, then answers with a `result` for that `requestId`: `reopened`, together with `thought: null`, or `retry`.
+- A long press on the wheel forgets a linked thought and names it in `dismissedId`. The companion forgets its copy only when `dismissedId` names the thought it holds, so an old outbox can never make a new capture disappear.
+- Closing the app with Back writes a last outbox with `open: false`. The bar's API cannot say which app is running, so the companion shows the app as closed when the outbox is missing or invalid, when it says `open: false`, or when a thought is held and the app has not echoed the companion's `seq` for more than 10 seconds.
 - The app reads `inbox.json` every two seconds, and every second while it waits for an answer or for a minute after a change.
+- The companion reads `outbox.json` once a second while the app answers, every 3 seconds while the app is closed and every 5 seconds while the bar does not answer. It writes `inbox.json` when its snapshot changes. If the app has not echoed the latest `seq` for 5 seconds, the companion reads `inbox.json` back (at most every 30 seconds) and rewrites it only if it is missing, invalid or out of date, so the bar's flash is not worn by needless writes.
 
 ```ts
 // inbox.json
@@ -75,7 +78,8 @@ The companion and the app share two JSON files in the app's data folder on the b
   result: { thoughtId: string, requestId: string, outcome: "reopened" | "retry" } | null }
 
 // outbox.json
-{ v: 1, seq: number, app: string, seenSeq: number, heldId: string | null,
+{ v: 1, seq: number, app: string, open: boolean, seenSeq: number,
+  heldId: string | null, dismissedId: string | null,
   resume: { thoughtId: string, requestId: string, at: number } | null }
 ```
 
@@ -96,7 +100,7 @@ Over Wi-Fi, use the bar's address and add `-H "X-API-Token: <password>"`. Write 
 
 ## Privacy
 
-The bar receives the cue text, the capture time and an id. It never receives the page address, the page title or your browsing history; those stay in Chrome's local storage so the companion can bring the tab back. The companion talks only to the bar's address and sends nothing to the internet. The bar app talks only to the bar's own API. When you resume or forget a thought, the app deletes the cue from its saved state and the companion replaces the inbox with one that holds no thought.
+The bar receives the cue text, the capture time and an id. It never receives the page address or your browsing history. It receives the page title only when the title is the cue, because nothing was selected; otherwise the title stays in Chrome's local storage with the address so the companion can bring the tab back. The companion talks only to the bar's address and sends nothing to the internet. The bar app talks only to the bar's own API. When you resume or forget a thought, the app deletes the cue from its saved state and the companion replaces the inbox with one that holds no thought.
 
 ## Development
 

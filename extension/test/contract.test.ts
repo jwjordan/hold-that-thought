@@ -4,6 +4,7 @@
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { BADGE_AMBER, BADGE_GREY, badgeOf } from "../src/background/badge.ts";
 import { Contract, type Secrets, type WriteLog } from "./contract.harness.ts";
 import { OUTBOX_PATH } from "./fakes.ts";
 
@@ -141,7 +142,7 @@ test("contract 5: lost acknowledgement: bar times out to retry, then reaches reo
   assert.equal(c.device.view().mode, "retry");
 
   c.bar.online = true;
-  await c.advance(3000);
+  await c.advance(7000); // the companion polls every 5 s while the bar does not answer, then the bar polls
   assert.equal(c.device.view().mode, "reopened");
   assert.equal(c.device.view().statsCount, 1);
   assert.equal(c.tabActions(), 1, "no second tab");
@@ -292,37 +293,31 @@ test("contract 12: extension reinstalled while a stale outbox (heldId null) sits
   assert.equal(c.device.view().mode, "held");
 });
 
-test(
-  "contract 12b: a stale outbox whose seenSeq equals the reinstalled extension's first seq dismisses the new capture",
-  {
-    todo:
-      "known gap (reported): dismissal is inferred from seenSeq equality alone; a fresh install's clock-based seq " +
-      "can collide with a seenSeq an earlier install left in a stale outbox (fast reinstall or clock set back)",
-  },
-  async () => {
-    const c = world();
-    await captureHeld(c);
-    c.device.dismiss();
-    await c.advance(3000);
-    c.device.quit(); // the app is closed; its last outbox stays on the bar
-    // The earlier install's last seq, as it would be after a reinstall within a second or a clock set back.
-    const collide = Math.floor(c.clock.t / 1000) + 1;
-    c.bar.files.set(
-      OUTBOX_PATH,
-      JSON.stringify({ v: 1, seq: 9, app: "1.0.0", seenSeq: collide, heldId: null, resume: null }),
-    );
-    c.reinstall();
-    c.openPage(URL_A, TITLE_A, "fresh start");
-    await c.capture();
-    assert.equal(c.ext().inboxSeq, collide, "scenario shape: the first capture lands on the stale seenSeq");
-    const id = c.ext().thought!.thoughtId;
-    await c.advance(3000);
-    c.device.boot();
-    await c.advance(3000);
-    assert.equal(c.ext().thought?.thoughtId, id, "the extension dropped the new capture as dismissed");
-    assert.equal(c.device.state!.held?.id, id);
-  },
-);
+test("contract 12b: a stale outbox whose seenSeq equals the reinstalled extension's first seq does not dismiss the new capture", async () => {
+  const c = world();
+  await captureHeld(c);
+  c.device.dismiss();
+  await c.advance(3000);
+  c.device.quit(); // the app is closed; its last outbox stays on the bar
+  // The earlier install's last seq, as it would be after a reinstall within a second or a clock set back.
+  const collide = Math.floor(c.clock.t / 1000) + 1;
+  c.bar.files.set(
+    OUTBOX_PATH,
+    JSON.stringify({
+      v: 1, seq: 9, app: "1.0.0", open: true, seenSeq: collide, heldId: null, dismissedId: null, resume: null,
+    }),
+  );
+  c.reinstall();
+  c.openPage(URL_A, TITLE_A, "fresh start");
+  await c.capture();
+  assert.equal(c.ext().inboxSeq, collide, "scenario shape: the first capture lands on the stale seenSeq");
+  const id = c.ext().thought!.thoughtId;
+  await c.advance(3000);
+  c.device.boot();
+  await c.advance(3000);
+  assert.equal(c.ext().thought?.thoughtId, id, "the extension dropped the new capture as dismissed");
+  assert.equal(c.device.state!.held?.id, id);
+});
 
 test("contract 13: a standalone hold does nothing on the computer; a capture then replaces it without counting", async () => {
   const c = world();
@@ -345,6 +340,117 @@ test("contract 13: a standalone hold does nothing on the computer; a capture the
   assert.equal(c.device.view().statsCount, 0, "the standalone hold was replaced, not counted");
   await c.advance(5000);
   assert.equal(c.ext().thought?.thoughtId, id);
+});
+
+const inboxWrites = (c: Contract) => c.writes.filter((w) => w.file === "inbox").length;
+
+test("contract 15: the app closed with Back while a thought is held: app-closed, grey badge, no writes; Start works after reopening", async () => {
+  const c = world();
+  const { id, tabId } = await captureHeld(c);
+  await c.advance(5000);
+  assert.equal(c.ext().link.status, "ok");
+  assert.equal(badgeOf(c.ext()).color, BADGE_AMBER);
+
+  c.device.back();
+  assert.equal(JSON.parse(c.bar.files.get(OUTBOX_PATH)!).open, false, "the closing document was written");
+  await c.advance(1000); // one round
+  assert.equal(c.ext().link.status, "app-closed");
+  assert.equal(badgeOf(c.ext()).color, BADGE_GREY);
+  assert.equal(badgeOf(c.ext()).title, "Holding: waiting for the bar");
+
+  const writes = c.writes.length;
+  await c.advance(5 * 60_000);
+  assert.equal(c.writes.length, writes, "zero writes to the bar while the app is closed");
+  assert.equal(c.ext().link.status, "app-closed");
+  assert.equal(c.ext().thought?.thoughtId, id);
+
+  c.device.boot();
+  assert.equal(c.device.state!.held?.id, id);
+  await c.advance(3000);
+  assert.equal(c.ext().link.status, "ok");
+  c.device.press("start");
+  await c.advance(3000);
+  assert.deepEqual(c.browser.activateCalls, [tabId]);
+  assert.equal(c.device.view().mode, "reopened");
+  assert.equal(c.ext().thought, null);
+});
+
+test("contract 16: the app dies right after a capture it never read: app-closed after 10 s, no rewrites, adopted on boot", async () => {
+  const c = world();
+  await c.advance(5000);
+  c.openPage(URL_A, TITLE_A, "ship it");
+  await c.capture();
+  const id = c.ext().thought!.thoughtId;
+  assert.equal(inboxWrites(c), 1, "the capture is written at once");
+  c.device.quit(); // the driver stops without a back: the last outbox still says open
+  assert.equal(JSON.parse(c.bar.files.get(OUTBOX_PATH)!).open, true);
+
+  await c.advance(9000);
+  assert.equal(c.ext().link.status, "ok", "not yet: the app may simply not have polled");
+  await c.advance(2000);
+  assert.equal(c.ext().link.status, "app-closed");
+  assert.equal(badgeOf(c.ext()).color, BADGE_GREY);
+  await c.advance(5 * 60_000);
+  assert.equal(inboxWrites(c), 1, "zero inbox rewrites beyond the first write");
+  assert.ok(c.logs.some((l) => l === "inbox read back: correct"), "the file was checked by reading, not rewritten");
+  assert.equal(c.ext().link.status, "app-closed");
+
+  c.device.boot();
+  assert.equal(c.device.state!.held?.id, id, "the app adopts the thought on boot");
+  assert.equal(c.device.leds, 1);
+  await c.advance(4000);
+  assert.equal(c.ext().link.status, "ok");
+  assert.equal(c.ext().thought?.thoughtId, id);
+  assert.equal(inboxWrites(c), 1);
+});
+
+test("contract 17: a stale outbox naming an old dismissedId never dismisses a new thought", async () => {
+  const c = world();
+  const a = await captureHeld(c);
+  c.device.dismiss();
+  await c.advance(3000);
+  assert.equal(c.ext().thought, null);
+  assert.equal(JSON.parse(c.bar.files.get(OUTBOX_PATH)!).dismissedId, a.id);
+
+  c.device.quit(); // the stale outbox keeps naming the old thought
+  c.openPage(URL_B, TITLE_B, "second thought");
+  await c.capture();
+  const b = c.ext().thought!.thoughtId;
+  assert.notEqual(b, a.id);
+  await c.advance(60_000);
+  assert.equal(c.ext().thought?.thoughtId, b, "kept while the app is away");
+
+  c.reinstall(); // a fresh install against the same stale outbox
+  c.openPage(URL_A, TITLE_A, "third thought");
+  await c.capture();
+  const d = c.ext().thought!.thoughtId;
+  await c.advance(60_000);
+  assert.equal(c.ext().thought?.thoughtId, d);
+
+  c.device.boot();
+  await c.advance(3000);
+  assert.equal(c.device.state!.held?.id, d);
+  assert.equal(JSON.parse(c.bar.files.get(OUTBOX_PATH)!).dismissedId, null, "adopting another thought clears it");
+  await c.advance(10_000);
+  assert.equal(c.ext().thought?.thoughtId, d);
+  assert.equal(c.ext().link.status, "ok");
+});
+
+test("contract 18: a quiet hour with a thought held and the app open writes nothing to the bar", async () => {
+  const c = world();
+  await captureHeld(c);
+  await c.advance(10_000);
+  const start = c.writes.length;
+  await c.advance(3_600_000);
+  const first = c.writes.length - start;
+  await c.advance(3_600_000);
+  const second = c.writes.length - start - first;
+  // 0 per hour: the bar writes outbox.json only when its document changes (its minute ticks redraw, they do not
+  // change the document), and the companion writes inbox.json only when its snapshot is dirty or a read-back finds
+  // the file wrong. Nothing changes in a quiet hour, so neither side writes.
+  assert.equal(first, 0);
+  assert.equal(second, first, "constant in time");
+  assert.equal(c.ext().link.status, "ok");
 });
 
 test("contract 14 (setup): a capture whose cue is the page title", async () => {

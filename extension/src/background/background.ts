@@ -3,7 +3,7 @@ import { badgeOf, sameBadge, type Badge } from "./badge.ts";
 import { BarClient, normalizeAddress } from "./barClient.ts";
 import { captureFromTab } from "./capture.ts";
 import type { Deps } from "./deps.ts";
-import { Loop } from "./loop.ts";
+import { Loop, roundInterval } from "./loop.ts";
 import { Store } from "./store.ts";
 import { bumped, SyncEngine } from "./sync.ts";
 
@@ -23,9 +23,10 @@ export class Background {
     this.engine = new SyncEngine(deps, this.store, this.bar);
     this.loop = new Loop({
       round: () => this.engine.round(),
-      needsPolling: async () => {
+      nextDelay: async () => {
         const s = await this.store.read();
-        return s.thought !== null || s.inboxDirty || s.restoring !== null;
+        const needed = s.thought !== null || s.inboxDirty || s.restoring !== null;
+        return needed ? roundInterval(s.link.status) : null;
       },
       scheduler: deps.scheduler,
       keepAlive: deps.keepAlive,
@@ -117,7 +118,9 @@ export class Background {
       case "testBar": {
         const s = await this.store.read();
         const read = await this.engine.readBar(s);
-        const status = read.kind === "ok" ? "ok" : read.kind === "app-closed" ? "app-closed" : "waiting";
+        // One read: a valid outbox from an open app is ok. Silence (no echo for 10 s) is judged by the rounds.
+        const status =
+          read.kind === "ok" ? (read.outbox.open ? "ok" : "app-closed") : read.kind === "app-closed" ? "app-closed" : "waiting";
         await this.engine.setLink(status, this.deps.now());
         return null;
       }

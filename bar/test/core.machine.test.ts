@@ -115,7 +115,7 @@ test("scenario 2: linked capture and resume", () => {
   assert.deepEqual(done.state.banner, { cue: thoughtA.cue, awayMs: 2 * MIN + 2000, linked: true, until: T0 + 2000 + BANNER_MS });
   assert.deepEqual(done.state.stats, { day: DAY, count: 1, awayMs: 2 * MIN + 2000 });
   assert.deepEqual(types(done.effects), ["persist", "outbox"]);
-  assert.deepEqual(outboxes(done.effects)[0], { v: 1, seq: 3, app: "0.1.0", seenSeq: 2, heldId: null, resume: null });
+  assert.deepEqual(outboxes(done.effects)[0], { v: 1, seq: 3, app: "0.1.0", open: true, seenSeq: 2, heldId: null, dismissedId: null, resume: null });
 });
 
 test("scenario 3: double Start while resuming sends no second request", () => {
@@ -161,7 +161,7 @@ test("rule 4: a retry result for the current request moves resuming to retry", (
   assert.equal(r.state.mode, "retry");
   assert.deepEqual(r.state.held?.id, "tA");
   assert.ok(!types(r.effects).includes("persist"));
-  assert.deepEqual(outboxes(r.effects)[0], { v: 1, seq: 3, app: "0.1.0", seenSeq: 2, heldId: "tA", resume: null });
+  assert.deepEqual(outboxes(r.effects)[0], { v: 1, seq: 3, app: "0.1.0", open: true, seenSeq: 2, heldId: "tA", dismissedId: null, resume: null });
 });
 
 test("scenario 5: lost acknowledgement still ends in reopened, counted once", () => {
@@ -309,7 +309,7 @@ test("scenario 9: restart with a held linked thought", () => {
   assert.equal(kept.state.held?.cue, thoughtA.cue);
   assert.equal(kept.state.request, null);
   assert.deepEqual(types(kept.effects), ["outbox"]);
-  assert.deepEqual(outboxes(kept.effects)[0], { v: 1, seq: 2, app: "0.1.0", seenSeq: 4, heldId: "tA", resume: null });
+  assert.deepEqual(outboxes(kept.effects)[0], { v: 1, seq: 2, app: "0.1.0", open: true, seenSeq: 4, heldId: "tA", dismissedId: null, resume: null });
 
   const cleared = run([[T0 + MIN, { type: "boot", saved, inbox: { v: 1, seq: 5, thought: null, result: null } }]])
     .results[0];
@@ -317,14 +317,14 @@ test("scenario 9: restart with a held linked thought", () => {
   assert.equal(cleared.state.held, null);
   assert.deepEqual(types(cleared.effects), ["persist", "outbox"]);
   assert.equal(outboxes(cleared.effects).length, 1);
-  assert.deepEqual(outboxes(cleared.effects)[0], { v: 1, seq: 2, app: "0.1.0", seenSeq: 5, heldId: null, resume: null });
+  assert.deepEqual(outboxes(cleared.effects)[0], { v: 1, seq: 2, app: "0.1.0", open: true, seenSeq: 5, heldId: null, dismissedId: null, resume: null });
 });
 
 test("boot without saved state starts ready and always writes the outbox", () => {
   const r = run([[T0, BOOT]]).results[0];
   assert.equal(r.state.mode, "ready");
   assert.deepEqual(types(r.effects), ["outbox"]);
-  assert.deepEqual(outboxes(r.effects)[0], { v: 1, seq: 1, app: "0.1.0", seenSeq: 0, heldId: null, resume: null });
+  assert.deepEqual(outboxes(r.effects)[0], { v: 1, seq: 1, app: "0.1.0", open: true, seenSeq: 0, heldId: null, dismissedId: null, resume: null });
 });
 
 test("boot clamps the activity when settings shrank", () => {
@@ -334,7 +334,7 @@ test("boot clamps the activity when settings shrank", () => {
   assert.equal(r.state.activity, 0);
   // Back persists the clamped value.
   const back = step(r.state, BACK, makeCtx(T0, DAY, ["Only"]));
-  assert.deepEqual(types(back.effects), ["persist", "quit"]);
+  assert.deepEqual(types(back.effects), ["persist", "outbox", "quit"]);
 });
 
 test("scenario 10: day rollover resets the stats", () => {
@@ -376,7 +376,7 @@ test("scenario 11: outbox effects follow the derived document; seenSeq follows i
 test("outboxOf derives the document from the state without bumping seq", () => {
   const { state, ctx } = run([[T0, inbox(2, thoughtA)], [T0 + 10, START]]);
   assert.deepEqual(outboxOf(state, ctx), {
-    v: 1, seq: state.outSeq, app: "0.1.0", seenSeq: 2, heldId: "tA",
+    v: 1, seq: state.outSeq, app: "0.1.0", open: true, seenSeq: 2, heldId: "tA", dismissedId: null,
     resume: { thoughtId: "tA", requestId: "id1", at: T0 + 10 },
   });
   assert.equal(outboxOf(initialState(ctx), ctx).seenSeq, 0);
@@ -417,14 +417,74 @@ test("the held activity labels the standalone cue", () => {
 
 test("back: quits, persisting only when the activity changed; held thought stays", () => {
   const plain = run([[T0, BACK]]).results[0];
-  assert.deepEqual(types(plain.effects), ["quit"]);
+  assert.deepEqual(types(plain.effects), ["outbox", "quit"]);
   const moved = run([[T0, { type: "wheel", delta: 1, pageCount: 1 }], [T0 + 1, BACK]]).results[1];
-  assert.deepEqual(types(moved.effects), ["persist", "quit"]);
+  assert.deepEqual(types(moved.effects), ["persist", "outbox", "quit"]);
   assert.equal(moved.state.activity, 1);
   const held = run([[T0, START], [T0 + 1, BACK]]).results[1];
-  assert.deepEqual(types(held.effects), ["quit"]);
+  assert.deepEqual(types(held.effects), ["outbox", "quit"]);
   assert.equal(held.state.mode, "held");
   assert.equal(held.state.held?.id, "id1");
+});
+
+test("back writes the closing document: open false, everything else as derived, before quit", () => {
+  const { results, state } = run([[T0, BOOT], [T0 + 1, inbox(4, thoughtA)], [T0 + 2, BACK]]);
+  const back = results[2];
+  const docs = outboxes(back.effects);
+  assert.equal(docs.length, 1);
+  assert.deepEqual(docs[0], {
+    v: 1, seq: 3, app: "0.1.0", open: false, seenSeq: 4, heldId: "tA", dismissedId: null, resume: null,
+  });
+  assert.equal(state.outSeq, 3);
+  assert.equal(types(back.effects)[back.effects.length - 1], "quit");
+  // A dismissed thought is still named in the closing document.
+  const dismissed = run([[T0, inbox(1, thoughtA)], [T0 + 1, DISMISS], [T0 + 2, BACK]]).results[2];
+  assert.deepEqual(outboxes(dismissed.effects).map((d) => [d.open, d.dismissedId, d.heldId]), [[false, "tA", null]]);
+});
+
+test("open is true in every outbox emitted by any event other than back", () => {
+  const { results } = run([
+    [T0, BOOT],
+    [T0 + 1, inbox(1, thoughtA)],
+    [T0 + 2, START],
+    [T0 + 3, TICK],
+    [T0 + 4, inbox(2, thoughtA, { thoughtId: "tA", requestId: "id1", outcome: "retry" })],
+    [T0 + 5, DISMISS],
+    [T0 + 6, inbox(3, null)],
+    [T0 + 7, inbox(4, thoughtB)],
+    [T0 + 8, START],
+    [T0 + 9, inbox(5, null, { thoughtId: "tB", requestId: "id2", outcome: "reopened" })],
+    [T0 + 10, START],
+    [T0 + 11 + RESUME_TIMEOUT_MS, TICK],
+    [T0 + 12 + RESUME_TIMEOUT_MS, START],
+  ]);
+  const docs = results.flatMap((r) => outboxes(r.effects));
+  assert.ok(docs.length >= 8, "the run emitted documents (" + docs.length + ")");
+  assert.ok(docs.every((d) => d.open === true));
+  const booted = run([[T0, { type: "boot", saved: null, inbox: { v: 1, seq: 1, thought: thoughtA, result: null } }]]);
+  assert.equal(outboxes(booted.results[0].effects)[0].open, true);
+});
+
+test("dismissedId appears in the outbox after a dismiss, persists across a restart, clears on adopting another", () => {
+  const { results, state } = run([[T0, inbox(1, thoughtA)], [T0 + 1, DISMISS]]);
+  const d = outboxes(results[1].effects)[0];
+  assert.equal(d.dismissedId, "tA");
+  assert.equal(d.heldId, null);
+  // The same inbox (thought cleared by the computer later) keeps it.
+  const cleared = step(state, inbox(2, null), makeCtx(T0 + 2));
+  assert.equal(outboxes(cleared.effects)[0].dismissedId, "tA");
+
+  const saved = toPersisted(cleared.state);
+  const boot = run([[T0 + MIN, { type: "boot", saved, inbox: null }]]).results[0];
+  assert.equal(outboxes(boot.effects)[0].dismissedId, "tA");
+  assert.equal(outboxes(boot.effects)[0].open, true);
+  const bootSame = run([[T0 + MIN, { type: "boot", saved: toPersisted(state), inbox: { v: 1, seq: 1, thought: thoughtA, result: null } }]]).results[0];
+  assert.equal(bootSame.state.held, null, "the dismissed thought is not adopted again after a restart");
+  assert.equal(outboxes(bootSame.effects)[0].dismissedId, "tA");
+
+  const adopted = step(boot.state, inbox(3, thoughtB), makeCtx(T0 + 2 * MIN));
+  assert.equal(outboxes(adopted.effects)[0].dismissedId, null);
+  assert.equal(outboxes(adopted.effects)[0].heldId, "tB");
 });
 
 test("activity is clamped when the activity list shrinks", () => {
