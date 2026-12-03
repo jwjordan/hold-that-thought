@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createRuntime, type RuntimeDeps } from "../src/io/runtime.ts";
+import { createRuntime, WAKE_MAX_MS, type RuntimeDeps } from "../src/io/runtime.ts";
 import { createDrawQueue } from "../src/io/draw.ts";
 import type { ReadResult } from "../src/io/mailbox.ts";
 import type { Element } from "../src/ui/screens.ts";
@@ -14,6 +14,7 @@ function harness(opts: {
   inbox?: () => Promise<ReadResult>;
   settings?: () => Promise<{ version: number; values: Record<string, unknown> }>;
   write?: (text: string) => Promise<unknown>;
+  day?: (ms: number) => string;
 } = {}) {
   const t = new FakeTimers();
   let handler: ((e: BusyInputEvent) => void) | null = null;
@@ -36,7 +37,7 @@ function harness(opts: {
       };
     },
     now: () => t.now,
-    day: () => "2026-12-03",
+    day: opts.day ?? (() => "2026-12-03"),
     random: () => 0.5,
     readInbox: opts.inbox ?? (() => Promise.resolve({ kind: "missing" })),
     writeOutbox: (text) => {
@@ -294,4 +295,54 @@ test("draw queue: one request in flight, newest frame wins, stale ids cleared, f
   assert.deepEqual(clears, [["b"], null]);
   q.show([el("a", "5")], null);
   assert.equal(sent.length, 4);
+});
+
+test("fix 3: the wake timer is never armed more than an hour ahead", async () => {
+  // The fake clock is in 1970 and the day in 2026: the only pending wake (midnight, for the stats) is decades away.
+  const h = harness();
+  h.rt.start();
+  await settle();
+  h.press("start");
+  h.t.advance(1000);
+  h.press("start"); // finish: counted, banner
+  await settle();
+  h.t.advance(10_000); // banner over
+  await settle();
+  assert.equal(h.rt.state?.mode, "ready");
+  assert.equal(h.rt.state?.stats.count, 1);
+  const delays = h.t.delays();
+  assert.ok(delays.length > 0);
+  assert.ok(Math.max(...delays) <= WAKE_MAX_MS, "delays: " + delays.join(","));
+  // An early wake is a harmless tick that re-arms.
+  h.t.advance(WAKE_MAX_MS);
+  await settle();
+  assert.equal(h.rt.state?.mode, "ready");
+  assert.ok(Math.max(...h.t.delays()) <= WAKE_MAX_MS);
+  h.rt.stop();
+});
+
+test("fix 6: a throw outside the reducer is reported and the minute wake stays armed", async () => {
+  let broken = false;
+  const h = harness({
+    day: () => {
+      if (broken) throw new Error("clock gone");
+      return "2026-12-03";
+    },
+  });
+  h.rt.start();
+  await settle();
+  h.press("start");
+  await settle();
+  const n = h.draws.length;
+  broken = true;
+  assert.doesNotThrow(() => h.t.advance(60_100));
+  assert.ok(h.reports.some((m) => m.includes("clock gone")), "reported: " + h.reports.join(" | "));
+  assert.doesNotThrow(() => h.turn(1));
+  broken = false;
+  h.t.advance(60_000);
+  await settle();
+  assert.equal(h.rt.state?.mode, "held");
+  assert.ok(h.draws.length > n, "the per-minute redraw continues");
+  assert.deepEqual(texts(h.draws[h.draws.length - 1]!.elements), ["HELD  2 MIN"]);
+  h.rt.stop();
 });

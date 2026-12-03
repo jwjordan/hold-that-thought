@@ -3,7 +3,7 @@
  * timer and listener comes in through `RuntimeDeps`, so the lifecycle can be tested with fakes.
  */
 import { makeId, serializeOutbox } from "../../shared/protocol.ts";
-import { initialState, step } from "../core/machine.ts";
+import { initialState, step, wakeAtOf } from "../core/machine.ts";
 import { parsePersisted, serializePersisted, STORE_KEY } from "../core/persist.ts";
 import type { BarEvent, BarState, Ctx, Mode, StepResult } from "../core/types.ts";
 import { sameView, viewOf, type ViewModel } from "../core/view.ts";
@@ -16,6 +16,8 @@ import { DEFAULTS, loadSettings, type Settings, type SettingsDocument } from "./
 export const BOOT_LIMIT_MS = 1500;
 /** Added to the core's wake time so a minute boundary has passed when the tick runs. */
 export const WAKE_SKEW_MS = 20;
+/** The wake timer is never armed further ahead than this; an early wake is a harmless tick that re-arms. */
+export const WAKE_MAX_MS = 3_600_000;
 
 export interface RuntimeDeps extends Timers {
   appVersion: string;
@@ -70,6 +72,7 @@ export function createRuntime(deps: RuntimeDeps): Runtime {
       outbox.retry();
       queue.retry();
     },
+    report: deps.report,
   });
 
   function ctxNow(): Ctx {
@@ -83,17 +86,35 @@ export function createRuntime(deps: RuntimeDeps): Runtime {
     };
   }
 
+  /** Runs one event through the core. Never throws: a failure is reported and the wake re-armed from the state. */
   function dispatch(event: BarEvent): void {
     if (stopped || (state === null && event.type !== "boot")) return;
-    const ctx = ctxNow();
-    let result: StepResult;
     try {
-      result = step(state ?? initialState(ctx), event, ctx);
+      const ctx = ctxNow();
+      let result: StepResult;
+      try {
+        result = step(state ?? initialState(ctx), event, ctx);
+      } catch (err) {
+        deps.report("step failed: " + errorText(err));
+        rearm();
+        return;
+      }
+      apply(result, ctx);
     } catch (err) {
-      deps.report("step failed: " + errorText(err));
-      return;
+      deps.report(event.type + " failed: " + errorText(err));
+      rearm();
     }
-    apply(result, ctx);
+  }
+
+  /** After a failure: arm the next wake the current state needs, so the minute redraw does not stop. */
+  function rearm(): void {
+    if (stopped || state === null) return;
+    try {
+      const now = deps.now();
+      armWake(wakeAtOf(state, now), now);
+    } catch (err) {
+      deps.report("wake not armed: " + errorText(err));
+    }
   }
 
   function apply(result: StepResult, ctx: Ctx): void {
@@ -138,14 +159,23 @@ export function createRuntime(deps: RuntimeDeps): Runtime {
     if (wakeTimer !== null) deps.clearTimeout(wakeTimer);
     wakeTimer = null;
     if (wakeAt === null || stopped) return;
-    const delay = wakeAt > now ? wakeAt - now : 0;
+    const delay = (wakeAt > now ? wakeAt - now : 0) + WAKE_SKEW_MS;
     wakeTimer = deps.setTimeout(() => {
       wakeTimer = null;
       dispatch({ type: "tick" });
-    }, delay + WAKE_SKEW_MS);
+    }, delay < WAKE_MAX_MS ? delay : WAKE_MAX_MS);
   }
 
   function onInput(event: BusyInputEvent): void {
+    try {
+      handleInput(event);
+    } catch (err) {
+      deps.report("input failed: " + errorText(err));
+      rearm();
+    }
+  }
+
+  function handleInput(event: BusyInputEvent): void {
     if (stopped) return;
     if (event.key === "back") {
       if (event.action !== "short") return;
@@ -190,6 +220,11 @@ export function createRuntime(deps: RuntimeDeps): Runtime {
     settings = got ?? DEFAULTS;
     if (got === null) deps.report("settings not loaded in time, using defaults");
     dispatch({ type: "boot", saved: readSaved(), inbox });
+    // dispatch reported the failure; an app that could not boot stops.
+    if (state === null) {
+      stop();
+      return;
+    }
     poller.start();
   }
 

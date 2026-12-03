@@ -96,7 +96,11 @@ function clearHeld(s: BarState): void {
   s.mode = "ready";
 }
 
-function applyInbox(s: BarState, doc: Inbox, ctx: Ctx, f: Flags): void {
+/**
+ * Applies an inbox document. `booting`: the document was read at start, so a restore that happened while the
+ * app was closed clears the held thought silently instead of showing and counting it.
+ */
+function applyInbox(s: BarState, doc: Inbox, ctx: Ctx, f: Flags, booting: boolean): void {
   s.linked = true;
   s.inboxSeq = doc.seq;
   const held = s.held;
@@ -106,7 +110,7 @@ function applyInbox(s: BarState, doc: Inbox, ctx: Ctx, f: Flags): void {
 
   if (thought === null) {
     if (x === null) return;
-    if (result !== null && result.thoughtId === x.id && result.outcome === "reopened") {
+    if (!booting && result !== null && result.thoughtId === x.id && result.outcome === "reopened") {
       finish(s, x, ctx.now);
     } else {
       clearHeld(s);
@@ -116,7 +120,11 @@ function applyInbox(s: BarState, doc: Inbox, ctx: Ctx, f: Flags): void {
   }
 
   if ((held === null || thought.id !== held.id) && thought.id !== s.dismissedId) {
-    s.held = { id: thought.id, cue: thought.cue, since: thought.capturedAt, linked: true };
+    // The capture time is the computer's clock; elapsed time uses the bar's, so never start in the bar's future.
+    let since = Math.min(thought.capturedAt, ctx.now);
+    // A capture replacing a hold begun on the bar is the same interruption: keep the earlier start.
+    if (held !== null && !held.linked) since = Math.min(since, held.since);
+    s.held = { id: thought.id, cue: thought.cue, since, linked: true };
     s.mode = "held";
     s.page = 0;
     s.request = null;
@@ -196,7 +204,7 @@ function applyEvent(s: BarState, event: BarEvent, ctx: Ctx, f: Flags): BarState 
       return s;
     }
     case "inbox": {
-      applyInbox(s, event.doc, ctx, f);
+      applyInbox(s, event.doc, ctx, f, false);
       return s;
     }
     case "tick": {
@@ -264,7 +272,7 @@ export function step(state: BarState, event: BarEvent, ctx: Ctx): StepResult {
     s = normalize(restore(event.saved, ctx), ctx);
     before = outboxOf(s, ctx);
     forceOutbox = true;
-    if (event.inbox !== null) applyInbox(s, event.inbox, ctx, f);
+    if (event.inbox !== null) applyInbox(s, event.inbox, ctx, f, true);
   } else {
     before = outboxOf(state, ctx);
     s = applyEvent(normalize(state, ctx), event, ctx, f);
@@ -282,7 +290,8 @@ export function step(state: BarState, event: BarEvent, ctx: Ctx): StepResult {
     s.savedActivity = s.activity;
     effects.push({ type: "persist", data: toPersisted(s) });
   }
-  if (emitOutbox) effects.push({ type: "outbox", doc: f.quit ? { ...after, open: false } : after });
+  // Closing cancels a resume request in flight.
+  if (emitOutbox) effects.push({ type: "outbox", doc: f.quit ? { ...after, open: false, resume: null } : after });
   if (f.quit) effects.push({ type: "quit" });
   return { state: s, effects, wakeAt: wakeAtOf(s, ctx.now) };
 }

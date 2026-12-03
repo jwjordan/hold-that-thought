@@ -35,6 +35,7 @@ function setup(reads: Array<ReadResult | Promise<ReadResult>>, resuming = () => 
     },
     onDoc: (d) => docs.push(d),
     onRound: () => rounds++,
+    report: () => {},
   });
   return { t, docs, poller, rounds: () => rounds, calls: () => calls };
 }
@@ -75,7 +76,7 @@ test("a thrown read counts as a failure", async () => {
   const t = new FakeTimers();
   const poller = createPoller({
     setTimeout: t.setTimeout, clearTimeout: t.clearTimeout, now: () => t.now, resuming: () => false,
-    read: () => Promise.reject(new Error("net")), onDoc: () => {}, onRound: () => {},
+    read: () => Promise.reject(new Error("net")), onDoc: () => {}, onRound: () => {}, report: () => {},
   });
   for (let i = 0; i < 3; i++) assert.equal(await poller.read(), null);
   assert.equal(poller.interval(), 5000);
@@ -157,4 +158,34 @@ test("outbox: a failed write waits for the poll round, and a newer document repl
   w.stop();
   w.put("c");
   assert.equal(writes.length, 3);
+});
+
+test("fix 6: a throw in onDoc or onRound is reported and polling continues", async () => {
+  const t = new FakeTimers();
+  const reports: string[] = [];
+  let rounds = 0;
+  const poller = createPoller({
+    setTimeout: t.setTimeout, clearTimeout: t.clearTimeout, now: () => t.now, resuming: () => false,
+    read: () => Promise.resolve({ kind: "ok", text: DOC }),
+    onDoc: () => {
+      throw new Error("core broke");
+    },
+    onRound: () => {
+      rounds++;
+      throw new Error("retry broke");
+    },
+    report: (m) => reports.push(m),
+  });
+  // The read's promise resolves instead of rejecting.
+  assert.equal(await poller.read(), null);
+  assert.ok(reports.some((m) => m.includes("core broke")));
+  poller.start();
+  assert.doesNotThrow(() => t.advance(2000));
+  await settle();
+  assert.ok(reports.some((m) => m.includes("retry broke")));
+  assert.deepEqual(t.delays().length, 1, "the next round is armed");
+  const before = rounds;
+  t.advance(2000);
+  assert.ok(rounds > before);
+  poller.stop();
 });

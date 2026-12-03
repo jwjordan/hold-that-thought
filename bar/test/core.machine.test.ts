@@ -274,7 +274,8 @@ test("scenario 8: a second capture with a different id replaces the first", () =
   ]);
   const r = results[2];
   assert.equal(r.state.mode, "held");
-  assert.deepEqual(r.state.held, { id: "tB", cue: thoughtB.cue, since: thoughtB.capturedAt, linked: true });
+  // thoughtB's capture time is in the bar's future, so it starts now (fix 1).
+  assert.deepEqual(r.state.held, { id: "tB", cue: thoughtB.cue, since: T0 + 2000, linked: true });
   assert.equal(r.state.request, null);
   assert.equal(r.state.page, 0);
   assert.equal(r.state.stats.count, 0);
@@ -499,9 +500,9 @@ test("held wakeAt is the next whole minute of elapsed time", () => {
   // thoughtA was captured 2 minutes before T0.
   assert.equal(results[0].wakeAt, thoughtA.capturedAt + 3 * MIN);
   assert.equal(results[1].wakeAt, thoughtA.capturedAt + 3 * MIN);
-  // A capture stamped in the future (clock skew) still yields a future wake.
+  // A capture stamped in the future (clock skew) starts now, so the wake is a minute away (fix 1).
   const skew = run([[T0, inbox(1, thoughtB)]]).results[0];
-  assert.equal(skew.wakeAt, thoughtB.capturedAt + MIN);
+  assert.equal(skew.wakeAt, T0 + MIN);
 });
 
 test("scenario 13: no persist on tick, wheel while held, or the resume request", () => {
@@ -518,4 +519,52 @@ test("scenario 13: no persist on tick, wheel while held, or the resume request",
     [T0 + 7001, START],
   ]);
   for (const r of results.slice(1)) assert.ok(!types(r.effects).includes("persist"));
+});
+
+test("fix 1: a capture time in the bar's future is clamped to now, so elapsed time and the wake are sane", () => {
+  const future = { id: "tF", capturedAt: T0 + 365 * 24 * 60 * MIN, cue: "Far future" };
+  const r = run([[T0, inbox(1, future)]]).results[0];
+  assert.equal(r.state.held?.since, T0);
+  assert.equal(r.wakeAt, T0 + MIN);
+  // A capture time in the past is kept.
+  assert.equal(run([[T0, inbox(1, thoughtA)]]).results[0].state.held?.since, thoughtA.capturedAt);
+});
+
+test("fix 2: a capture replacing a standalone hold keeps the earlier start; linked replacing linked does not", () => {
+  const later = { id: "tL", capturedAt: T0 + 3 * MIN, cue: "Captured after Start" };
+  const r = run([[T0, START], [T0 + 5 * MIN, inbox(1, later)]]).results[1];
+  assert.deepEqual(r.state.held, { id: "tL", cue: later.cue, since: T0, linked: true });
+  assert.equal(r.state.stats.count, 0);
+  // Captured before the standalone hold began: the capture time is the earlier one.
+  const earlier = run([[T0, START], [T0 + MIN, inbox(1, thoughtA)]]).results[1];
+  assert.equal(earlier.state.held?.since, thoughtA.capturedAt);
+  // Linked replacing linked takes its own capture time.
+  const linked = run([[T0, inbox(1, thoughtA)], [T0 + 5 * MIN, inbox(2, later)]]).results[1];
+  assert.equal(linked.state.held?.since, later.capturedAt);
+  // Finished once, with the whole interruption counted.
+  const done = run([[T0, START], [T0 + 5 * MIN, inbox(1, later)], [T0 + 7 * MIN, inbox(2, null, { thoughtId: "tL", requestId: "x", outcome: "reopened" })]]);
+  assert.deepEqual(done.state.stats, { day: DAY, count: 1, awayMs: 7 * MIN });
+});
+
+test("fix 4: at boot, a saved linked thought restored while the app was closed goes to ready silently", () => {
+  const saved = toPersisted(run([[T0, inbox(4, thoughtA)]]).state);
+  const doc: Inbox = { v: 1, seq: 5, thought: null, result: { thoughtId: "tA", requestId: "r1", outcome: "reopened" } };
+  const r = run([[T0 + MIN, { type: "boot", saved, inbox: doc }]]).results[0];
+  assert.equal(r.state.mode, "ready");
+  assert.equal(r.state.held, null);
+  assert.equal(r.state.banner, null);
+  assert.deepEqual(r.state.stats, { day: DAY, count: 0, awayMs: 0 });
+  assert.deepEqual(types(r.effects), ["persist", "outbox"]);
+  // While running, the same inbox still shows the banner and counts it.
+  const live = run([[T0, inbox(4, thoughtA)], [T0 + MIN, { type: "inbox", doc }]]).results[1];
+  assert.equal(live.state.mode, "reopened");
+  assert.equal(live.state.stats.count, 1);
+});
+
+test("fix 5: the closing document cancels a resume request in flight", () => {
+  const r = run([[T0, inbox(1, thoughtA)], [T0 + 1, START], [T0 + 2, BACK]]).results[2];
+  const docs = outboxes(r.effects);
+  assert.equal(docs.length, 1);
+  assert.equal(docs[0]!.open, false);
+  assert.equal(docs[0]!.resume, null);
 });

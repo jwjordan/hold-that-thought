@@ -5,7 +5,7 @@
     /* The device has no DOM; the lib is here for console and the timers. */
     "lib": ["es2020", "dom"],
     /* Asset imports and import.meta.env. */
-    "types": ["vite/client", "node"],
+    "types": ["vite/client"],
     "skipLibCheck": true,
 
     /* Bundler mode */
@@ -27,6 +27,6 @@
     "erasableSyntaxOnly": true,
     "noFallthroughCasesInSwitch": true
   },
-  /* The app, and the platform it builds against. */
-  "include": ["./src", "./shared", "./types", "./test"]
+  /* The app, and the platform it builds against. The tests use tsconfig.test.json, which adds Node. */
+  "include": ["./src", "./shared", "./types"]
 }

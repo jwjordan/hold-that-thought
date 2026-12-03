@@ -3,6 +3,7 @@
  * scheduling can be tested without a device.
  */
 import { parseInbox, type Inbox } from "../../shared/protocol.ts";
+import { errorText } from "./draw.ts";
 
 export const POLL_MS = 2000;
 export const POLL_FAST_MS = 1000;
@@ -37,6 +38,8 @@ export interface PollerDeps extends Timers {
   onDoc(doc: Inbox): void;
   /** Runs at the start of every round, for work that retries on the poll cadence. */
   onRound(): void;
+  /** Logs a failure in onDoc or onRound; polling continues. */
+  report(message: string): void;
 }
 
 export interface Poller {
@@ -72,9 +75,13 @@ export function createPoller(deps: PollerDeps): Poller {
   function round(): void {
     timer = null;
     if (stopped) return;
-    deps.onRound();
-    // A read still pending skips this round.
-    if (!inFlight) void read();
+    try {
+      deps.onRound();
+    } catch (err) {
+      deps.report("poll round failed: " + errorText(err));
+    }
+    // A read still pending skips this round. read() does not reject; the catch is a last guard.
+    if (!inFlight) read().catch((err: unknown) => deps.report("inbox read failed: " + errorText(err)));
     arm();
   }
 
@@ -101,7 +108,12 @@ export function createPoller(deps: PollerDeps): Poller {
       lastText = result.text;
       lastChangeAt = deps.now();
     }
-    deps.onDoc(doc);
+    try {
+      deps.onDoc(doc);
+    } catch (err) {
+      deps.report("inbox not applied: " + errorText(err));
+      return null;
+    }
     return doc;
   }
 
@@ -153,7 +165,7 @@ export function createOutboxWriter(write: (text: string) => Promise<unknown>, re
       },
       (err: unknown) => {
         inFlight = false;
-        report("outbox write failed: " + (err instanceof Error ? err.message : String(err)));
+        report("outbox write failed: " + errorText(err));
         // Not retried now: the next poll round does it, unless a newer document goes first.
         if (waiting === null && !stopped) failed = text;
         pump();
