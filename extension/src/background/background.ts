@@ -1,9 +1,9 @@
-import { defaultState, type CompanionState, type Request, type Response } from "../shared/types.ts";
+import { defaultState, type CompanionState, type LinkStatus, type Request, type Response } from "../shared/types.ts";
 import { badgeOf, sameBadge, type Badge } from "./badge.ts";
 import { BarClient, normalizeAddress } from "./barClient.ts";
 import { captureFromTab } from "./capture.ts";
 import type { Deps } from "./deps.ts";
-import { Loop, roundInterval } from "./loop.ts";
+import { Loop, PARK_AFTER_MS, roundInterval, type Next } from "./loop.ts";
 import { Store } from "./store.ts";
 import { bumped, SyncEngine } from "./sync.ts";
 
@@ -15,6 +15,10 @@ export class Background {
   readonly loop: Loop;
   private readonly deps: Deps;
   private shownBadge: Badge | null = null;
+  /** When the user last acted (capture or a popup action); an action brings the loop back from the alarm. */
+  private actedAt = -Infinity;
+  /** The orphan check has run for this worker's start. */
+  private startChecked = false;
 
   constructor(deps: Deps) {
     this.deps = deps;
@@ -23,16 +27,44 @@ export class Background {
     this.engine = new SyncEngine(deps, this.store, this.bar);
     this.loop = new Loop({
       round: () => this.engine.round(),
-      nextDelay: async () => {
-        const s = await this.store.read();
-        const needed = s.thought !== null || s.inboxDirty || s.restoring !== null;
-        return needed ? roundInterval(s.link.status) : null;
-      },
+      nextDelay: async () => this.next(await this.store.read()),
       scheduler: deps.scheduler,
       keepAlive: deps.keepAlive,
       onRunning: deps.onLoopRunning,
       log: deps.log,
     });
+  }
+
+  /**
+   * What follows a round. While the bar has not answered (or has refused the password) for more than two minutes
+   * since the link changed or the user last acted, the alarm drives the rounds instead of the timer.
+   */
+  private next(s: CompanionState): Next {
+    const needed = s.thought !== null || s.inboxDirty || s.restoring !== null;
+    if (!needed) return null;
+    const status = s.link.status;
+    const since = s.link.since ?? null;
+    if ((status === "waiting" || status === "denied") && since !== null) {
+      if (this.deps.now() - Math.max(since, this.actedAt) > PARK_AFTER_MS) return "alarm";
+    }
+    return roundInterval(status);
+  }
+
+  /** A worker started: show the badge, resume the loop, and clear an orphan thought left on the bar once. */
+  async start(): Promise<void> {
+    await this.refreshBadge();
+    this.loop.kick();
+    if (this.startChecked) return;
+    this.startChecked = true;
+    await this.clearOrphan();
+  }
+
+  private async clearOrphan(): Promise<void> {
+    try {
+      if (await this.engine.clearOrphan()) this.loop.kick();
+    } catch {
+      this.deps.log("orphan check failed");
+    }
   }
 
   /** Shows the badge for the stored state; main.ts calls it when a worker starts. */
@@ -59,6 +91,7 @@ export class Background {
 
   async handle(req: Request): Promise<Response> {
     try {
+      if (req.type !== "getState") this.actedAt = this.deps.now();
       const error = await this.dispatch(req);
       const state = await this.store.read();
       return error === null ? { ok: true, state } : { ok: false, error, state };
@@ -78,6 +111,7 @@ export class Background {
   private async dispatch(req: Request): Promise<string | null> {
     switch (req.type) {
       case "getState":
+        if (req.opening === true) await this.clearOrphan();
         return null;
       case "capture":
         return this.capture();
@@ -95,6 +129,7 @@ export class Background {
         return null;
       case "keep":
         await this.engine.update((s) => ({ ...s, pending: null, notice: null }));
+        this.loop.kick();
         return null;
       case "replace": {
         let missing = false;
@@ -111,7 +146,7 @@ export class Background {
       case "setBar": {
         const address = normalizeAddress(req.address);
         if (address === null) return "Enter an http or https address.";
-        await this.engine.update((s) => bumped(s, { bar: { address, password: req.password } }));
+        await this.engine.update((s) => bumped(s, { bar: { address, password: req.password }, notice: null }));
         this.loop.kick();
         return null;
       }
@@ -119,9 +154,10 @@ export class Background {
         const s = await this.store.read();
         const read = await this.engine.readBar(s);
         // One read: a valid outbox from an open app is ok. Silence (no echo for 10 s) is judged by the rounds.
-        const status =
-          read.kind === "ok" ? (read.outbox.open ? "ok" : "app-closed") : read.kind === "app-closed" ? "app-closed" : "waiting";
+        const status: LinkStatus =
+          read.kind === "ok" ? (read.outbox.open ? "ok" : "app-closed") : read.kind === "unreachable" ? "waiting" : read.kind;
         await this.engine.setLink(status, this.deps.now());
+        this.loop.kick();
         return null;
       }
     }

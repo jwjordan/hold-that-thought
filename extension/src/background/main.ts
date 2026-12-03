@@ -10,18 +10,28 @@ const SESSION_KEY = "browserSessionId";
 
 const newId = (): string => makeId(Date.now(), Math.random);
 
-async function freshSessionId(): Promise<string> {
-  const id = newId();
-  await chrome.storage.session.set({ [SESSION_KEY]: id });
-  return id;
+let sessionLookup: Promise<string> | null = null;
+
+/**
+ * The browser session's id, created on first use. chrome.storage.session is emptied when the browser restarts but
+ * survives an extension update or reload, so the id changes exactly when saved tab and window ids go stale.
+ */
+function sessionId(): Promise<string> {
+  // One lookup at a time, so two first uses cannot create two ids.
+  sessionLookup ??= readSessionId().finally(() => {
+    sessionLookup = null;
+  });
+  return sessionLookup;
 }
 
-async function sessionId(): Promise<string> {
+async function readSessionId(): Promise<string> {
   try {
     const items = await chrome.storage.session.get(SESSION_KEY);
     const id = items[SESSION_KEY];
     if (typeof id === "string" && id !== "") return id;
-    return await freshSessionId();
+    const fresh = newId();
+    await chrome.storage.session.set({ [SESSION_KEY]: fresh });
+    return fresh;
   } catch {
     return newId();
   }
@@ -87,15 +97,10 @@ chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === ALARM) bg.loop.kick();
 });
 
-chrome.runtime.onStartup.addListener(() => {
-  void freshSessionId().finally(() => bg.loop.kick());
-});
+chrome.runtime.onStartup.addListener(() => bg.loop.kick());
 
-chrome.runtime.onInstalled.addListener(() => {
-  void freshSessionId().finally(() => bg.loop.kick());
-});
+chrome.runtime.onInstalled.addListener(() => bg.loop.kick());
 
-void bg.refreshBadge();
-
-// A worker woken for any event resumes the loop if a thought is held (one storage read when nothing is).
-bg.loop.kick();
+// A worker woken for any event shows the badge, resumes the loop if a thought is held (one storage read when
+// nothing is) and, once, clears a thought left on the bar that this companion no longer holds.
+void bg.start();

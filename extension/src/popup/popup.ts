@@ -1,6 +1,6 @@
 /** Popup wiring: sends Requests, renders describe(state). All user text goes through textContent. */
 import { STATE_KEY, type CompanionState, type Request, type Response } from "../shared/types.ts";
-import { COMMAND_NAME, describe, planAddress, SHORTCUTS_URL, type View } from "./view.ts";
+import { COMMAND_NAME, describe, planAddress, SHORTCUTS_URL, testText, type View } from "./view.ts";
 
 function el<T extends HTMLElement = HTMLElement>(id: string): T {
   const found = document.getElementById(id);
@@ -150,14 +150,7 @@ el<HTMLButtonElement>("test").addEventListener("click", () => {
   busy(button, async () => {
     const res = await send({ type: "testBar" });
     if (res === null) return;
-    const status = res.state.link.status;
-    barMessage(
-      status === "ok"
-        ? "Connected to Hold That Thought on the bar."
-        : status === "app-closed"
-          ? "The bar answers. Open Hold That Thought on it."
-          : "No answer from the bar at the saved address.",
-    );
+    barMessage(testText(res.state.link.status));
   });
 });
 
@@ -168,4 +161,5 @@ chrome.storage.onChanged.addListener((changes, area) => {
 // Keep "how long ago" current while the popup stays open.
 setInterval(render, 30_000);
 
-void readShortcut().then(() => send({ type: "getState" }));
+// The first request says the popup opened: the companion then checks the bar for a thought it no longer holds.
+void readShortcut().then(() => send({ type: "getState", opening: true }));

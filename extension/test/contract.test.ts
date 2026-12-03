@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { BADGE_AMBER, BADGE_GREY, badgeOf } from "../src/background/badge.ts";
 import { Contract, type Secrets, type WriteLog } from "./contract.harness.ts";
-import { OUTBOX_PATH } from "./fakes.ts";
+import { INBOX_PATH, OUTBOX_PATH } from "./fakes.ts";
 
 const URL_A = "https://docs.example.com/plan/q3?draft=1#budget";
 const TITLE_A = "Quarterly plan Zanzibar";
@@ -126,31 +126,36 @@ test("contract 4: computer offline at Start: bar shows retry; when it returns a 
   assert.equal(c.extIdle(), true);
 });
 
-test("contract 5: lost acknowledgement: bar times out to retry, then reaches reopened on reconnect without a press", async () => {
-  const c = world();
-  await captureHeld(c);
-  c.onTabAction = () => {
-    c.bar.online = false; // the computer loses the bar while the tab comes forward
-  };
-  c.device.press("start");
-  await c.advance(1000);
-  c.onTabAction = null;
-  assert.equal(c.tabActions(), 1);
-  assert.equal(c.ext().thought, null);
-  assert.equal(c.ext().inboxDirty, true, "the result could not be written");
-  await c.advance(6000);
-  assert.equal(c.device.view().mode, "retry");
+// The bar is reached again after a further 0 to 10 s offline: whatever the delay against the companion's 5 s offline
+// poll and the bar's 3 s banner, the bar passes through reopened, counts the hold once, and no second tab opens.
+for (let offlineMs = 0; offlineMs <= 10_000; offlineMs += 500) {
+  test(`contract 5: lost acknowledgement: bar times out to retry, then reaches reopened on reconnect (${offlineMs} ms more offline)`, async () => {
+    const c = world();
+    await captureHeld(c);
+    c.onTabAction = () => {
+      c.bar.online = false; // the computer loses the bar while the tab comes forward
+    };
+    c.device.press("start");
+    await c.advance(1000);
+    c.onTabAction = null;
+    assert.equal(c.tabActions(), 1);
+    assert.equal(c.ext().thought, null);
+    assert.equal(c.ext().inboxDirty, true, "the result could not be written");
+    await c.advance(6000);
+    assert.equal(c.device.view().mode, "retry");
+    await c.advance(offlineMs);
 
-  c.bar.online = true;
-  await c.advance(7000); // the companion polls every 5 s while the bar does not answer, then the bar polls
-  assert.equal(c.device.view().mode, "reopened");
-  assert.equal(c.device.view().statsCount, 1);
-  assert.equal(c.tabActions(), 1, "no second tab");
-  await c.advance(4000);
-  assert.equal(c.device.view().mode, "ready");
-  assert.equal(c.ext().inboxDirty, false);
-  assert.equal(c.extIdle(), true);
-});
+    const seen = c.device.modes.length;
+    c.bar.online = true;
+    await c.advance(20_000);
+    assert.ok(c.device.modes.slice(seen).includes("reopened"), "reached reopened: " + c.device.modes.slice(seen).join(","));
+    assert.equal(c.device.view().statsCount, 1, "counted exactly once");
+    assert.equal(c.tabActions(), 1, "no second tab");
+    assert.equal(c.device.view().mode, "ready");
+    assert.equal(c.ext().inboxDirty, false);
+    assert.equal(c.extIdle(), true);
+  });
+}
 
 test("contract 6: dismiss on the bar clears the extension; the thought never returns", async () => {
   const c = world();
@@ -328,7 +333,10 @@ test("contract 13: a standalone hold does nothing on the computer; a capture the
   await c.advance(30_000);
   c.restartWorker();
   await c.advance(30_000);
-  assert.equal(c.bar.requests.length, requestsBefore, "the extension never contacted the bar");
+  // The only request: the worker start's one read of inbox.json (nothing held, clean), which finds no file.
+  const made = c.bar.requests.slice(requestsBefore);
+  assert.deepEqual(made.map((r) => r.method), ["GET"], "the extension never wrote to the bar");
+  assert.equal(new URL(made[0]!.url).searchParams.get("path"), INBOX_PATH);
   assert.equal(c.tabActions(), 0);
   assert.equal(c.ext() === undefined || c.ext().thought === null, true);
   assert.equal(c.extIdle(), true);
@@ -451,6 +459,52 @@ test("contract 18: a quiet hour with a thought held and the app open writes noth
   assert.equal(first, 0);
   assert.equal(second, first, "constant in time");
   assert.equal(c.ext().link.status, "ok");
+});
+
+test("contract 19: an untitled page and a page titled with its address reach the bar as Saved page", async () => {
+  const c = world();
+  const untitled = "https://wiki.example.net/notes/untitled-77";
+  c.openPage(untitled, "wiki.example.net/notes/untitled-77", null, false); // Chrome's title for a page without one
+  await c.capture();
+  await c.advance(3000);
+  assert.equal(c.device.view().cue, "Saved page");
+  await c.request("forget");
+  await c.advance(3000);
+
+  const titled = "https://intranet.example.io/reports/2026/";
+  c.openPage(titled, titled, "", false);
+  await c.capture();
+  await c.advance(3000);
+  assert.equal(c.device.view().cue, "Saved page");
+  assert.equal(c.ext().thought!.url, titled, "the address stays in the companion");
+});
+
+test("contract 20: extension reinstalled while the bar holds a linked thought: the bar is cleared at the worker start", async () => {
+  const c = world();
+  await captureHeld(c);
+  assert.equal(c.device.view().mode, "held");
+  c.reinstall();
+  await c.advance(5000);
+  assert.equal(c.device.state!.held, null, "the orphan thought left the bar");
+  assert.equal(c.device.view().mode, "ready");
+  assert.equal(c.device.view().statsCount, 0, "not counted");
+  assert.equal(c.ext().inboxDirty, false);
+  assert.equal(c.extIdle(), true);
+});
+
+test("contract 21: Start on the bar with a second capture pending: the pending capture becomes the held thought on the bar", async () => {
+  const c = world();
+  await captureHeld(c);
+  c.openPage(URL_B, TITLE_B, "the pending one");
+  await c.capture();
+  const b = c.ext().pending!.thoughtId;
+  c.device.press("start");
+  await c.advance(3000);
+  assert.equal(c.tabActions(), 1);
+  assert.equal(c.ext().thought?.thoughtId, b);
+  assert.equal(c.ext().pending, null);
+  assert.equal(c.device.state!.held?.id, b);
+  assert.equal(c.device.view().cue, "the pending one");
 });
 
 test("contract 14 (setup): a capture whose cue is the page title", async () => {

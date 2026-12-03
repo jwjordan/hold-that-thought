@@ -48,7 +48,9 @@ The settings screen has the held label (IN CHAT, BUSY, ONE SEC or BACK SOON), th
 2. Open `chrome://extensions`, turn on Developer mode, choose Load unpacked and select that folder.
 3. Check the shortcut at `chrome://extensions/shortcuts`. The default is Alt+Shift+H (Option+Shift+H on a Mac). If another extension already uses it, Chrome leaves it unassigned and the popup links to that page.
 
-To hold a thought, select a sentence on a web page (or select nothing to use the page title) and press the shortcut, or click the toolbar button and choose Hold this page. The companion works on http and https pages only, never in incognito windows, and never reads a password field. The popup shows the cue and how long ago you saved it, with Reopen and Forget buttons. If you capture again while a thought is held, the popup asks whether to keep the first or replace it.
+To hold a thought, select a sentence on a web page (or select nothing to use the page title) and press the shortcut, or click the toolbar button and choose Hold this page. On a page that does not let the companion read the selection, it uses the title. A page with no title of its own (Chrome then shows its address as the title) is held as `Saved page`; the companion never sends the page address to the bar. The companion works on http and https pages only, never in incognito windows, and never reads a password field. The popup shows the cue and how long ago you saved it, with Reopen and Forget buttons. If you capture again while a thought is held, the popup asks whether to keep the first or replace it. When the held thought ends, because it was reopened or you forgot it on the bar, the waiting capture becomes the held thought.
+
+The bar's fonts have ASCII characters only. Accented Latin letters are shown without their accents, and Cyrillic and Greek are transliterated (`Привет` appears as `Privet`). Text that would be more than half question marks, such as other scripts, is replaced on the bar by the title, or by `Saved page`. The popup always shows the original text.
 
 ### Connecting over USB
 
@@ -56,7 +58,7 @@ Nothing to set. Over the USB cable the bar answers at `http://10.0.4.20`, which 
 
 ### Connecting over Wi-Fi
 
-Turn on HTTP access in the bar's web interface and note its address and password. In the companion's popup, open Bar connection, enter the address (for example `192.168.1.20`) and the password, and choose Save. Chrome asks once for permission to reach that address. Test connection checks that the bar answers.
+Turn on HTTP access in the bar's web interface and note its address and password. In the companion's popup, open Bar connection, enter the address (for example `192.168.1.20`) and the password, and choose Save. Chrome asks once for permission to reach that address. Test connection checks that the bar answers. If the bar refuses the password, the popup says so and the companion writes nothing until the password is corrected.
 
 ## How the two sides talk
 
@@ -67,9 +69,11 @@ The companion and the app share two JSON files in the app's data folder on the b
 - Every write replaces the whole file with a complete snapshot, so a repeated or late write does no harm, and a half-written file is ignored and read again on the next poll.
 - Pressing Start writes a `resume` with a new `requestId`. The companion tries to bring the tab forward, then answers with a `result` for that `requestId`: `reopened`, together with `thought: null`, or `retry`.
 - A long press on the wheel forgets a linked thought and names it in `dismissedId`. The companion forgets its copy only when `dismissedId` names the thought it holds, so an old outbox can never make a new capture disappear.
+- A `resume` in an outbox that says `open: false` is ignored, so a request left behind by a closed app is never acted on later.
+- When the companion holds nothing, it reads `inbox.json` once when its background worker starts and once each time the popup opens. If the file still holds a thought (the companion was reinstalled or its storage cleared), it writes a snapshot with no thought, so the bar does not keep a thought that can no longer be reopened.
 - Closing the app with Back writes a last outbox with `open: false`. The bar's API cannot say which app is running, so the companion shows the app as closed when the outbox is missing or invalid, when it says `open: false`, or when a thought is held and the app has not echoed the companion's `seq` for more than 10 seconds.
 - The app reads `inbox.json` every two seconds, and every second while it waits for an answer or for a minute after a change.
-- The companion reads `outbox.json` once a second while the app answers, every 3 seconds while the app is closed and every 5 seconds while the bar does not answer. It writes `inbox.json` when its snapshot changes. If the app has not echoed the latest `seq` for 5 seconds, the companion reads `inbox.json` back (at most every 30 seconds) and rewrites it only if it is missing, invalid or out of date, so the bar's flash is not worn by needless writes.
+- The companion reads `outbox.json` once a second while the app answers, every 3 seconds while the app is closed and every 5 seconds while the bar does not answer or refuses the password. After two minutes without an answer it stops keeping Chrome's background worker awake and checks every 30 seconds instead, until the bar answers or you use the companion. It writes `inbox.json` when its snapshot changes, and never while the bar refuses the password. If the app has not echoed the latest `seq` for 5 seconds, the companion reads `inbox.json` back (at most every 30 seconds) and rewrites it only if it is missing, invalid or out of date, so the bar's flash is not worn by needless writes.
 
 ```ts
 // inbox.json
@@ -100,7 +104,7 @@ Over Wi-Fi, use the bar's address and add `-H "X-API-Token: <password>"`. Write 
 
 ## Privacy
 
-The bar receives the cue text, the capture time and an id. It never receives the page address or your browsing history. It receives the page title only when the title is the cue, because nothing was selected; otherwise the title stays in Chrome's local storage with the address so the companion can bring the tab back. The companion talks only to the bar's address and sends nothing to the internet. The bar app talks only to the bar's own API. When you resume or forget a thought, the app deletes the cue from its saved state and the companion replaces the inbox with one that holds no thought.
+The bar receives the cue text, the capture time and an id. It never receives the page address or your browsing history: when there is no selection and no title other than the address, the cue is the fixed text `Saved page`, never the address or the site's name. It receives the page title only when the title is the cue, because nothing was selected; otherwise the title stays in Chrome's local storage with the address so the companion can bring the tab back. The companion talks only to the bar's address and sends nothing to the internet. The bar app talks only to the bar's own API. When you resume or forget a thought, the app deletes the cue from its saved state and the companion replaces the inbox with one that holds no thought.
 
 ## Development
 

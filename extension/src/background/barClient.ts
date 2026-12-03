@@ -1,23 +1,46 @@
 import { deviceDataDir, INBOX_FILE, OUTBOX_FILE, parseOutbox, type Outbox } from "../../../bar/shared/protocol.ts";
 import { BAR_APP_ID } from "../shared/types.ts";
-import type { FetchLike, FetchResponseLike } from "./deps.ts";
+import type { FetchLike } from "./deps.ts";
 
 export interface BarConfig {
   address: string;
   password: string;
 }
 
+/**
+ * How the bar answered a read. `missing`: 400 or 404 (no such file) or a file that is not a valid document.
+ * `denied`: 401 or 403 (wrong or missing password). `error`: any other non-2xx answer. `unreachable`: no answer.
+ */
 export type OutboxResult =
   | { kind: "ok"; outbox: Outbox }
-  | { kind: "missing" } // the bar answered but there is no valid outbox
+  | { kind: "missing" }
+  | { kind: "denied" }
+  | { kind: "error" }
   | { kind: "unreachable" };
 
 export type InboxReadResult =
   | { kind: "ok"; text: string }
-  | { kind: "missing" } // the bar answered but there is no inbox.json
+  | { kind: "missing" }
+  | { kind: "denied" }
+  | { kind: "error" }
   | { kind: "unreachable" };
 
-export type WriteResult = { ok: true } | { ok: false; reason: "unreachable" | "rejected" };
+export type WriteResult = { ok: true } | { ok: false; reason: "unreachable" | "rejected" | "denied" };
+
+interface Answer {
+  ok: boolean;
+  status: number;
+  text: string;
+}
+
+/** Classifies a non-2xx answer to a read. */
+function failed(status: number): "missing" | "denied" | "error" {
+  if (status === 400 || status === 404) return "missing";
+  if (status === 401 || status === 403) return "denied";
+  return "error";
+}
+
+const isDenied = (a: Answer): boolean => a.status === 401 || a.status === 403;
 
 export const DATA_DIR = deviceDataDir(BAR_APP_ID);
 
@@ -46,14 +69,11 @@ export class BarClient {
     this.timeoutMs = timeoutMs;
   }
 
-  /** One request with the timeout; null when nothing answered (or the address is invalid). Never throws. */
-  private async call(
-    cfg: BarConfig,
-    method: string,
-    endpoint: string,
-    path: string | null,
-    body?: string,
-  ): Promise<FetchResponseLike | null> {
+  /**
+   * One request, body included, under one timeout: a bar that sends its headers and then stalls is abandoned like
+   * one that never answers. Null when nothing (complete) answered or the address is invalid. Never throws.
+   */
+  private async call(cfg: BarConfig, method: string, endpoint: string, path: string | null, body?: string): Promise<Answer | null> {
     const base = normalizeAddress(cfg.address);
     if (base === null) return null;
     const url = base + endpoint + (path === null ? "" : "?path=" + encodeURIComponent(path));
@@ -61,59 +81,60 @@ export class BarClient {
     if (cfg.password !== "") headers["X-API-Token"] = cfg.password;
     if (body !== undefined) headers["Content-Type"] = "application/octet-stream";
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), this.timeoutMs);
-    try {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<null>((resolve) => {
+      timer = setTimeout(() => {
+        controller.abort();
+        resolve(null);
+      }, this.timeoutMs);
+    });
+    const exchange = (async (): Promise<Answer | null> => {
       const init = { method, headers, signal: controller.signal, ...(body === undefined ? {} : { body }) };
-      return await this.fetchFn(url, init);
-    } catch {
-      return null;
+      const res = await this.fetchFn(url, init);
+      return { ok: res.ok, status: res.status, text: await res.text() };
+    })().catch(() => null);
+    try {
+      return await Promise.race([exchange, deadline]);
     } finally {
       clearTimeout(timer);
     }
   }
 
-  private async callText(cfg: BarConfig, method: string, endpoint: string, path: string | null, body?: string) {
-    const res = await this.call(cfg, method, endpoint, path, body);
-    if (res === null) return null;
-    try {
-      return { ok: res.ok, status: res.status, text: await res.text() };
-    } catch {
-      return null;
-    }
-  }
-
   async readOutbox(cfg: BarConfig): Promise<OutboxResult> {
-    const res = await this.callText(cfg, "GET", "/api/storage/read", DATA_DIR + "/" + OUTBOX_FILE);
+    const res = await this.call(cfg, "GET", "/api/storage/read", DATA_DIR + "/" + OUTBOX_FILE);
     if (res === null) return { kind: "unreachable" };
-    if (!res.ok) return { kind: "missing" };
+    if (!res.ok) return { kind: failed(res.status) };
     const outbox = parseOutbox(res.text);
     return outbox === null ? { kind: "missing" } : { kind: "ok", outbox };
   }
 
   /** Reads inbox.json back as text, to check it before deciding to rewrite it. */
   async readInbox(cfg: BarConfig): Promise<InboxReadResult> {
-    const res = await this.callText(cfg, "GET", "/api/storage/read", DATA_DIR + "/" + INBOX_FILE);
+    const res = await this.call(cfg, "GET", "/api/storage/read", DATA_DIR + "/" + INBOX_FILE);
     if (res === null) return { kind: "unreachable" };
-    if (!res.ok) return { kind: "missing" };
+    if (!res.ok) return { kind: failed(res.status) };
     return { kind: "ok", text: res.text };
   }
 
-  /** Writes inbox.json; a rejected write is retried once after creating the folder. */
+  /** Writes inbox.json; a rejected write is retried once after creating the folder, a refused password is not. */
   async writeInbox(cfg: BarConfig, text: string): Promise<WriteResult> {
     const path = DATA_DIR + "/" + INBOX_FILE;
-    const first = await this.callText(cfg, "POST", "/api/storage/write", path, text);
+    const first = await this.call(cfg, "POST", "/api/storage/write", path, text);
     if (first === null) return { ok: false, reason: "unreachable" };
     if (first.ok) return { ok: true };
-    const mk = await this.callText(cfg, "POST", "/api/storage/mkdir", DATA_DIR);
+    if (isDenied(first)) return { ok: false, reason: "denied" };
+    const mk = await this.call(cfg, "POST", "/api/storage/mkdir", DATA_DIR);
     if (mk === null) return { ok: false, reason: "unreachable" };
-    const second = await this.callText(cfg, "POST", "/api/storage/write", path, text);
+    if (isDenied(mk)) return { ok: false, reason: "denied" };
+    const second = await this.call(cfg, "POST", "/api/storage/write", path, text);
     if (second === null) return { ok: false, reason: "unreachable" };
-    return second.ok ? { ok: true } : { ok: false, reason: "rejected" };
+    if (second.ok) return { ok: true };
+    return { ok: false, reason: isDenied(second) ? "denied" : "rejected" };
   }
 
   /** True when a bar answers /api/version. */
   async ping(cfg: BarConfig): Promise<boolean> {
-    const res = await this.callText(cfg, "GET", "/api/version", null);
+    const res = await this.call(cfg, "GET", "/api/version", null);
     return res !== null && res.ok;
   }
 }

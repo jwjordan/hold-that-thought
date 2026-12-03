@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { normalizeCue, pageSelectionProbe } from "../src/background/capture.ts";
+import { normalizeCue, pageSelectionProbe, SAVED_PAGE, usableTitle } from "../src/background/capture.ts";
 import { captureAndSync, makeWorld, openPage } from "./fakes.ts";
 
 test("capture with a selection uses the selection as the cue", async () => {
@@ -26,12 +26,28 @@ test("capture without a selection uses the title; markup in a title stays litera
   assert.equal(r.state.thought!.barCue, "<b>Plan</b> &amp; <script>x</script>");
 });
 
-test("no selection and no title: the host is the cue", async () => {
+test("no selection and no title: the cue is Saved page, never the host", async () => {
   const w = makeWorld();
   openPage(w, "https://docs.example.org/a", "   ");
   w.browser.selection = null;
   const r = await w.bg.handle({ type: "capture" });
-  assert.equal(r.state.thought!.cue, "docs.example.org");
+  assert.equal(r.state.thought!.cue, SAVED_PAGE);
+  assert.equal(r.state.thought!.barCue, "Saved page");
+});
+
+test("a title that is the page address counts as no title (Chrome's title for an untitled page)", async () => {
+  const url = "https://docs.example.org/a/b/";
+  for (const title of [url, "docs.example.org/a/b/", "docs.example.org/a/b", "https://docs.example.org/a/b", undefined]) {
+    const w = makeWorld();
+    w.browser.addTab(w.browser.addWindow(), url, title);
+    w.browser.selection = "";
+    const r = await w.bg.handle({ type: "capture" });
+    assert.equal(r.state.thought!.barCue, "Saved page", String(title));
+    assert.equal(r.state.thought!.cue, "Saved page");
+    assert.equal(r.state.thought!.url, url, "the address stays in the local record");
+  }
+  assert.equal(usableTitle("docs.example.org", "https://docs.example.org/"), "", "the host alone is the bare address");
+  assert.equal(usableTitle("Docs home", "https://docs.example.org/"), "Docs home");
 });
 
 test("Unicode keeps the original in cue and folded ASCII in barCue", async () => {
@@ -43,13 +59,42 @@ test("Unicode keeps the original in cue and folded ASCII in barCue", async () =>
   assert.equal(r.state.thought!.barCue, 'Cafe "naive" - resume...');
 });
 
-test("a cue that folds to nothing falls back to the host for the bar", async () => {
+test("a cue that folds to nothing falls back to the title for the bar", async () => {
   const w = makeWorld();
   openPage(w, "https://example.com/x");
-  w.browser.selection = "​​";
+  w.browser.selection = "\u200b\u200b";
   const r = await w.bg.handle({ type: "capture" });
-  assert.equal(r.state.thought!.cue, "​​");
-  assert.equal(r.state.thought!.barCue, "example.com");
+  assert.equal(r.state.thought!.cue, "\u200b\u200b");
+  assert.equal(r.state.thought!.barCue, "Quarterly plan");
+});
+
+test("text the bar cannot show: Cyrillic is transliterated; other scripts fall back to the title, then Saved page", async () => {
+  const cases: [string | null, string, string, string][] = [
+    // selection, title, popup cue, bar cue
+    ["\u041f\u0440\u0438\u0432\u0435\u0442 \u043c\u0438\u0440", "Quarterly plan", "\u041f\u0440\u0438\u0432\u0435\u0442 \u043c\u0438\u0440", "Privet mir"],
+    ["\u4e2d\u6587\u4e2d\u6587 ok", "Quarterly plan", "\u4e2d\u6587\u4e2d\u6587 ok", "Quarterly plan"],
+    [null, "\u4e2d\u6587\u306e\u30da\u30fc\u30b8", "\u4e2d\u6587\u306e\u30da\u30fc\u30b8", "Saved page"],
+    ["\u4e2d\u6587", "\u4e2d\u6587\u306e\u30da\u30fc\u30b8", "\u4e2d\u6587", "Saved page"],
+  ];
+  for (const [selection, title, cue, barCue] of cases) {
+    const w = makeWorld();
+    openPage(w, "https://example.com/x", title);
+    w.browser.selection = selection;
+    const r = await w.bg.handle({ type: "capture" });
+    assert.equal(r.state.thought!.cue, cue, "the popup keeps the original");
+    assert.equal(r.state.thought!.barCue, barCue);
+  }
+});
+
+test("a page that blocks the selection probe is held by its title", async () => {
+  const w = makeWorld();
+  openPage(w, "https://example.com/locked", "Locked page");
+  w.browser.failOn.add("scripting");
+  const r = await w.bg.handle({ type: "capture" });
+  assert.equal(r.ok, true);
+  assert.equal(r.state.thought!.cue, "Locked page");
+  assert.equal(r.state.thought!.barCue, "Locked page");
+  assert.equal(r.state.notice, null);
 });
 
 test("a 1,000-character selection is capped at 240 code points", async () => {
@@ -82,10 +127,6 @@ for (const [name, setup] of [
   ["missing URL", (w: Awaited<ReturnType<typeof heldWorld>>) => {
     const win = w.browser.addWindow();
     w.browser.addTab(win, undefined, "Untitled");
-  }],
-  ["script failure", (w: Awaited<ReturnType<typeof heldWorld>>) => {
-    openPage(w, "https://example.com/other");
-    w.browser.failOn.add("scripting");
   }],
 ] as const) {
   test(`refusal (${name}) leaves the held thought unchanged and sets a notice`, async () => {

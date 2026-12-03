@@ -155,6 +155,10 @@ export class FakeBar {
   dirs = new Set<string>([DATA_DIR]);
   online = true;
   delayMs = 0;
+  /** When set, every request is answered with this status (e.g. 401 for a wrong password). */
+  answerStatus: number | null = null;
+  /** When true, answers send their headers and then never finish the body. */
+  stallBody = false;
   requests: { url: string; method: string; headers: Record<string, string> }[] = [];
   inboxWrites: string[] = [];
 
@@ -185,8 +189,9 @@ export class FakeBar {
     const res = (status: number, body = ""): FakeResponse => ({
       ok: status >= 200 && status < 300,
       status,
-      text: async () => body,
+      text: () => (this.stallBody ? new Promise<string>(() => {}) : Promise.resolve(body)),
     });
+    if (this.answerStatus !== null) return res(this.answerStatus, '{"error":"status"}');
     switch (u.pathname) {
       case "/api/version":
         return res(200, '{"version":"fake"}');
@@ -272,9 +277,13 @@ export class BarActor {
     this.publish();
   }
 
-  /** The app closes with Back: it writes its closing document. The next step() or publish() is the app open again. */
+  /**
+   * The app closes with Back: it writes its closing document (open false, resume null, as the bar does). The next
+   * step() or publish() is the app open again.
+   */
   close(): void {
     this.open = false;
+    this.resume = null;
     this.write();
   }
 

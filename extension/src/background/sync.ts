@@ -12,7 +12,11 @@ export const READ_BACK_EVERY_MS = 30_000;
 /** A clean snapshot not echoed in seenSeq for longer than this means the app is not running. */
 export const SILENT_AFTER_MS = 10_000;
 
-export type BarRead = { kind: "ok"; outbox: Outbox } | { kind: "app-closed" } | { kind: "unreachable" };
+export type BarRead =
+  | { kind: "ok"; outbox: Outbox }
+  | { kind: "app-closed" }
+  | { kind: "denied" } // the bar refused the password
+  | { kind: "unreachable" }; // no answer, or an error answer
 
 /** Per-worker memory carried from one plan() call to the next. */
 export interface Track {
@@ -51,8 +55,9 @@ export function inboxOf(s: CompanionState): Inbox {
 
 /** Pure planner for one round. The snapshot is written whenever it is dirty; the plan says what else to do. */
 export function plan(state: CompanionState, read: BarRead, now: number, track: Track = NO_TRACK): Plan {
-  if (read.kind === "unreachable") {
-    return { link: "waiting", restore: null, dismiss: false, write: false, readBack: false, track };
+  if (read.kind === "unreachable" || read.kind === "denied") {
+    const link: LinkStatus = read.kind === "denied" ? "denied" : "waiting";
+    return { link, restore: null, dismiss: false, write: false, readBack: false, track };
   }
   if (read.kind === "app-closed") {
     return { link: "app-closed", restore: null, dismiss: false, write: state.inboxDirty, readBack: false, track: NO_TRACK };
@@ -61,7 +66,9 @@ export function plan(state: CompanionState, read: BarRead, now: number, track: T
   const held = state.thought;
   const busy = state.restoring !== null;
   let toRestore: ResumeRequest | null = null;
+  // A resume request in the closing document of an app that is no longer open is never acted on later.
   if (
+    o.open &&
     o.resume !== null &&
     held !== null &&
     o.resume.thoughtId === held.thoughtId &&
@@ -96,6 +103,19 @@ export function plan(state: CompanionState, read: BarRead, now: number, track: T
 /** The owner dismissed the held thought on the bar: the outbox names it, and no restore is in flight. */
 export function isDismissal(state: CompanionState, o: Outbox): boolean {
   return state.thought !== null && o.dismissedId === state.thought.thoughtId && state.restoring === null;
+}
+
+/** Nothing held, pending, in flight or waiting to be written. */
+function isIdle(s: CompanionState): boolean {
+  return s.thought === null && s.pending === null && s.restoring === null && !s.inboxDirty;
+}
+
+/**
+ * The held thought ended (reopened or dismissed on the bar): a capture waiting for Keep or Replace takes its place,
+ * so it is never left without a held thought to be compared with.
+ */
+export function endHeld(s: CompanionState): Pick<CompanionState, "thought" | "pending"> {
+  return { thought: s.pending, pending: null };
 }
 
 /** A state change that the bar must see: bump the seq and mark the snapshot dirty. */
@@ -161,14 +181,14 @@ export class SyncEngine {
     const p = plan(s, read, now, this.track);
     this.track = p.track;
     await this.setLink(p.link, now);
-    if (read.kind === "unreachable") return;
+    if (read.kind === "unreachable" || read.kind === "denied") return;
     if (p.restore !== null) await this.runRestore(p.restore, "bar");
     if (p.dismiss && read.kind === "ok") {
       const o = read.outbox;
       await this.update((cur) => {
         if (!isDismissal(cur, o)) return null;
         this.deps.log("dismissed on bar " + (cur.thought?.thoughtId ?? ""));
-        return bumped(cur, { thought: null, lastResult: null });
+        return bumped(cur, { ...endHeld(cur), lastResult: null, notice: null });
       });
     }
     const force = p.readBack && (await this.inboxIsWrong());
@@ -179,7 +199,7 @@ export class SyncEngine {
   private async inboxIsWrong(): Promise<boolean> {
     const s = await this.update(() => null);
     const r = await this.bar.readInbox(s.bar);
-    if (r.kind === "unreachable") return false;
+    if (r.kind !== "ok" && r.kind !== "missing") return false;
     const expected = serializeInbox(inboxOf(s));
     const wrong = r.kind === "missing" || (r.text !== expected && serializeOf(r.text) !== expected);
     this.deps.log("inbox read back: " + (wrong ? "wrong, rewriting" : "correct"));
@@ -191,14 +211,38 @@ export class SyncEngine {
     const r = await this.bar.readOutbox(s.bar);
     if (r.kind === "ok") return r;
     if (r.kind === "missing") return { kind: "app-closed" };
+    if (r.kind === "denied") return { kind: "denied" };
+    if (r.kind === "error") return { kind: "unreachable" };
     return (await this.bar.ping(s.bar)) ? { kind: "app-closed" } : { kind: "unreachable" };
+  }
+
+  /**
+   * When nothing is held and the snapshot is clean, reads inbox.json once: a thought still there belongs to a
+   * record this companion has lost (reinstall, cleared storage), so the empty snapshot is marked for writing.
+   * Returns true when it was. An unreachable or refusing bar is not asked again for this.
+   */
+  async clearOrphan(): Promise<boolean> {
+    const s = await this.update(() => null);
+    if (!isIdle(s)) return false;
+    const r = await this.bar.readInbox(s.bar);
+    if (r.kind !== "ok" || parseInbox(r.text)?.thought == null) return false;
+    let marked = false;
+    await this.update((cur) => {
+      if (!isIdle(cur)) return null;
+      marked = true;
+      return bumped(cur, {});
+    });
+    if (marked) this.deps.log("inbox holds a thought this companion does not; clearing it");
+    return marked;
   }
 
   async setLink(status: LinkStatus, now: number): Promise<void> {
     await this.update((s) => {
+      const same = s.link.status === status;
       const fresh = status !== "ok" || (s.link.lastOkAt !== null && now - s.link.lastOkAt < 10_000);
-      if (s.link.status === status && fresh) return null;
-      return { ...s, link: { status, lastOkAt: status === "ok" ? now : s.link.lastOkAt } };
+      const since = same ? (s.link.since ?? now) : now;
+      if (same && fresh && s.link.since != null) return null;
+      return { ...s, link: { status, lastOkAt: status === "ok" ? now : s.link.lastOkAt, since } };
     });
   }
 
@@ -215,6 +259,7 @@ export class SyncEngine {
     if (!r.ok) {
       this.deps.log("inbox write failed: " + r.reason);
       if (r.reason === "unreachable") await this.setLink("waiting", this.deps.now());
+      if (r.reason === "denied") await this.setLink("denied", this.deps.now());
       return;
     }
     this.deps.log("inbox written seq " + doc.seq);
@@ -261,12 +306,9 @@ export class SyncEngine {
         const done: CompanionState = { ...s, restoring: null };
         const result = { thoughtId: rec.thoughtId, requestId, outcome };
         const holdsIt = s.thought?.thoughtId === rec.thoughtId;
-        if (source === "bar") {
-          return bumped(done, { lastResult: result, thought: outcome === "reopened" && holdsIt ? null : s.thought });
-        }
-        if (outcome === "reopened") {
-          return bumped(done, { lastResult: result, thought: holdsIt ? null : s.thought, notice: null });
-        }
+        const ended = outcome === "reopened" && holdsIt ? endHeld(s) : {};
+        if (source === "bar") return bumped(done, { ...ended, lastResult: result, notice: null });
+        if (outcome === "reopened") return bumped(done, { ...ended, lastResult: result, notice: null });
         return { ...done, notice: "Could not reopen the tab. Try again." };
       });
       return outcome;

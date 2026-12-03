@@ -5,21 +5,27 @@ export const ROUND_INTERVAL_MS = 1000;
 export const APP_CLOSED_INTERVAL_MS = 3000;
 export const WAITING_INTERVAL_MS = 5000;
 export const KEEPALIVE_INTERVAL_MS = 20_000;
+/** After the bar has not answered (or refused the password) for this long, the 30-second alarm drives the rounds. */
+export const PARK_AFTER_MS = 120_000;
 
 /** Delay between rounds: once a second while the link is ok (or not yet known), gentler when nothing can happen. */
 export function roundInterval(status: LinkStatus): number {
   if (status === "app-closed") return APP_CLOSED_INTERVAL_MS;
-  if (status === "waiting") return WAITING_INTERVAL_MS;
+  if (status === "waiting" || status === "denied") return WAITING_INTERVAL_MS;
   return ROUND_INTERVAL_MS;
 }
+
+/** What follows a round: the delay to the next one, "alarm" to leave it to the alarm, or null to stop. */
+export type Next = number | "alarm" | null;
 
 export interface LoopOptions {
   round(): Promise<void>;
   /**
    * The delay before the next round, or null to stop. Rounds are needed while a thought is held, the snapshot is
-   * dirty or a restore is in flight.
+   * dirty or a restore is in flight. "alarm": rounds are still needed but no bar answers, so the loop stops its
+   * timer and keep-alive pings while staying reported as running (main.ts keeps the alarm, which kicks it).
    */
-  nextDelay(): Promise<number | null>;
+  nextDelay(): Promise<Next>;
   scheduler: Scheduler;
   keepAlive(): void;
   onRunning(running: boolean): void;
@@ -30,6 +36,8 @@ export interface LoopOptions {
 export class Loop {
   private readonly o: LoopOptions;
   private active = false;
+  /** onRunning(true) was reported and not yet withdrawn: the alarm exists. */
+  private reported = false;
   private again = false;
   private inRound = false;
   private keepAliveHandle: unknown = null;
@@ -55,7 +63,10 @@ export class Loop {
     }
     this.active = true;
     this.keepAliveHandle = this.o.scheduler.setInterval(() => this.o.keepAlive(), KEEPALIVE_INTERVAL_MS);
-    this.o.onRunning(true);
+    if (!this.reported) {
+      this.reported = true;
+      this.o.onRunning(true);
+    }
     void this.tick();
   }
 
@@ -77,20 +88,22 @@ export class Loop {
     } catch (e) {
       this.o.log("round failed: " + (e instanceof Error ? e.name : "unknown"));
     }
-    let delay: number | null;
+    let next: Next;
     try {
-      delay = await this.o.nextDelay();
+      next = await this.o.nextDelay();
     } catch {
-      delay = ROUND_INTERVAL_MS;
+      next = ROUND_INTERVAL_MS;
     }
     this.inRound = false;
-    if (delay !== null || this.again) {
-      this.schedule(this.again || delay === null ? 0 : delay);
+    if (this.again || typeof next === "number") {
+      this.schedule(typeof next === "number" && !this.again ? next : 0);
       return;
     }
     this.active = false;
     this.o.scheduler.clearInterval(this.keepAliveHandle);
     this.keepAliveHandle = null;
+    if (next === "alarm") return;
+    this.reported = false;
     this.o.onRunning(false);
   }
 }

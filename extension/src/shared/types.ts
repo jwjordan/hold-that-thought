@@ -26,9 +26,10 @@ export interface ThoughtRecord {
   browserSessionId: string; // changes on every browser start; a different one means tabId and windowId are stale
 }
 
-export type LinkStatus = "unknown" | "ok" | "app-closed" | "waiting";
+export type LinkStatus = "unknown" | "ok" | "app-closed" | "waiting" | "denied";
 // ok: the app is running and answers. app-closed: the bar answers but the outbox is missing or invalid, says the app
-// closed (open: false), or has not echoed our clean snapshot's seq for more than 10 s. waiting: the bar does not answer.
+// closed (open: false), or has not echoed our clean snapshot's seq for more than 10 s. waiting: the bar does not
+// answer, or answers with an error. denied: the bar refused the password (401 or 403); nothing is written.
 
 /**
  * A restore that was started and has not been recorded yet. Persisted before the tab is touched so that a
@@ -47,14 +48,15 @@ export interface CompanionState {
   lastResult: ResumeResult | null;
   inboxSeq: number; // seq of the inbox snapshot last written (or to be written)
   inboxDirty: boolean; // the snapshot on the bar may not match the state
-  link: { status: LinkStatus; lastOkAt: number | null };
+  /** `since`: when the status last changed (absent in state saved by older versions). */
+  link: { status: LinkStatus; lastOkAt: number | null; since?: number | null };
   bar: { address: string; password: string }; // default address "http://10.0.4.20", empty password
   notice: string | null; // one short user-facing line, e.g. why a capture was refused
   restoring: RestoreMarker | null; // a restore in flight (see RestoreMarker)
 }
 
 export type Request =
-  | { type: "getState" }
+  | { type: "getState"; opening?: boolean } // opening: the popup has just opened
   | { type: "capture" } // from the popup button; the command calls the same handler
   | { type: "reopen" } // restore from the computer side
   | { type: "forget" }
@@ -78,7 +80,7 @@ export function defaultState(now: number): CompanionState {
     lastResult: null,
     inboxSeq: Math.max(0, Math.floor(now / 1000)),
     inboxDirty: false,
-    link: { status: "unknown", lastOkAt: null },
+    link: { status: "unknown", lastOkAt: null, since: null },
     bar: { address: DEFAULT_BAR_ADDRESS, password: "" },
     notice: null,
     restoring: null,

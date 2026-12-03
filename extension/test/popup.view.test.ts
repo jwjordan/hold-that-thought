@@ -49,6 +49,7 @@ test("every link status", () => {
     ok: "On your BUSY Bar",
     "app-closed": "Open Hold That Thought on the bar",
     waiting: "Waiting for the bar. Your thought is saved here.",
+    denied: "The bar refused the password. Check Bar connection.",
     unknown: null,
   };
   for (const status of Object.keys(expected) as LinkStatus[]) {

@@ -23,10 +23,22 @@ export type View =
     }
   | { kind: "choice"; firstCue: string; secondCue: string; notices: string[] };
 
+/** The link line, and the Test connection answer, when the bar refuses the password. */
+export const DENIED_TEXT = "The bar refused the password. Check Bar connection.";
+
+/** What Test connection reports for each link status. */
+export function testText(status: LinkStatus): string {
+  if (status === "ok") return "Connected to Hold That Thought on the bar.";
+  if (status === "app-closed") return "The bar answers. Open Hold That Thought on it.";
+  if (status === "denied") return DENIED_TEXT;
+  return "No answer from the bar at the saved address.";
+}
+
 const LINK_TEXT: Record<LinkStatus, string | null> = {
   ok: "On your BUSY Bar",
   "app-closed": "Open Hold That Thought on the bar",
   waiting: "Waiting for the bar. Your thought is saved here.",
+  denied: DENIED_TEXT,
   unknown: null,
 };
 

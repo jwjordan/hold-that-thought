@@ -62,6 +62,8 @@ export class BarDevice {
   leds = 0;
   lastPoll = 0;
   wakeAt: number | null = null;
+  /** Every mode the app has been in, in order, one entry per change. */
+  modes: string[] = [];
   private ids = 0;
   private readonly bar: FakeBar;
   private readonly clock: { t: number };
@@ -97,9 +99,15 @@ export class BarDevice {
     return text === undefined ? null : parseInbox(text);
   }
 
+  private record(): void {
+    const mode = this.state?.mode;
+    if (mode !== undefined && this.modes[this.modes.length - 1] !== mode) this.modes.push(mode);
+  }
+
   private apply(event: Parameters<typeof step>[1]): void {
     const r = step(this.state ?? initialState(this.ctx()), event, this.ctx());
     this.state = r.state;
+    this.record();
     this.wakeAt = r.wakeAt;
     this.run(r.effects);
   }
@@ -124,6 +132,7 @@ export class BarDevice {
     this.state = null;
     const r = step(initialState(this.ctx()), { type: "boot", saved: this.flash, inbox: this.readInbox() }, this.ctx());
     this.state = r.state;
+    this.record();
     this.wakeAt = r.wakeAt;
     this.lastPoll = this.clock.t;
     this.run(r.effects);
@@ -284,11 +293,11 @@ export class Contract {
   }
 
   /** Opens an http page in a new window and makes it active. Returns the tab id. */
-  openPage(url: string, title: string, selection: string | null): number {
+  openPage(url: string, title: string, selection: string | null, titleIsCue = selection === null || selection.trim() === ""): number {
     const win = this.browser.addWindow();
     const id = this.browser.addTab(win, url, title);
     this.browser.selection = selection;
-    this.secrets.push({ url, title, titleIsCue: selection === null || selection.trim() === "" });
+    this.secrets.push({ url, title, titleIsCue });
     return id;
   }
 
@@ -304,12 +313,12 @@ export class Contract {
     return r;
   }
 
-  /** A new service worker on the same storage; the old one's timers die with it. */
+  /** A new service worker on the same storage, started as main.ts starts it; the old one's timers die with it. */
   restartWorker(): void {
     this.scheduler.dead = true;
     this.scheduler = new ClockScheduler(this.clock);
     this.bg = new Background(this.deps(this.scheduler));
-    this.bg.loop.kick();
+    void this.bg.start();
   }
 
   /** Extension removed and installed again: empty storage, fresh worker. */

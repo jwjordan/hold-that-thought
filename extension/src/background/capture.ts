@@ -47,6 +47,21 @@ export function pageSelectionProbe(): string {
   return sel.toString().slice(0, LIMIT);
 }
 
+/** The cue, on the bar and in the popup, when there is neither a selection nor a usable title. */
+export const SAVED_PAGE = "Saved page";
+
+/**
+ * The tab title, whitespace-normalized, or "" when it is no title: empty, or the page address itself (Chrome uses
+ * the address as the title of a page without one), with or without its scheme and trailing slash.
+ */
+export function usableTitle(title: string | undefined, url: string): string {
+  const t = normalizeCue(title ?? "");
+  if (t === "") return "";
+  const bare = url.replace(/^[a-z][a-z0-9+.-]*:\/\//i, "");
+  const forms = [url, bare].flatMap((u) => [u, u.replace(/\/+$/, "")]);
+  return forms.includes(t) ? "" : t;
+}
+
 export interface CaptureInput {
   tab: TabInfo | null;
   readSelection(tabId: number): Promise<string | null>;
@@ -75,11 +90,14 @@ export async function captureFromTab(input: CaptureInput): Promise<CaptureResult
   try {
     selection = await input.readSelection(tab.id);
   } catch {
-    return { ok: false, notice: "Could not read this page." };
+    selection = null; // the page blocks script injection: fall back to the title
   }
-  const host = url.hostname;
-  const cue = normalizeCue(selection ?? "") || normalizeCue(tab.title ?? "") || host;
-  const barCue = prepareCue(cue) || prepareCue(host);
+  // The bar never receives the page address: selection, else title, else a fixed text. Text the bar cannot show
+  // (mostly "?" after folding) falls through to the next one; the popup keeps the original.
+  const selected = normalizeCue(selection ?? "");
+  const title = usableTitle(tab.title, tab.url as string);
+  const cue = selected || title || SAVED_PAGE;
+  const barCue = prepareCue(selected) || prepareCue(title) || SAVED_PAGE;
   return {
     ok: true,
     record: {
