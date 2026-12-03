@@ -77,10 +77,16 @@ function awayOf(held: Held, now: number): number {
   return now > held.since ? now - held.since : 0;
 }
 
-/** Ends a held thought as restored: count it, show the banner. Mutates `s` (a fresh copy). */
-function finish(s: BarState, held: Held, now: number): void {
+/** Adds a restored thought to today's stats and returns its away time. Mutates `s` (a fresh copy). */
+function countRestored(s: BarState, held: Held, now: number): number {
   const away = awayOf(held, now);
   s.stats = { day: s.stats.day, count: s.stats.count + 1, awayMs: s.stats.awayMs + away };
+  return away;
+}
+
+/** Ends a held thought as restored: count it, show the banner. Mutates `s` (a fresh copy). */
+function finish(s: BarState, held: Held, now: number): void {
+  const away = countRestored(s, held, now);
   s.banner = { cue: held.cue, awayMs: away, linked: held.linked, until: now + BANNER_MS };
   s.held = null;
   s.request = null;
@@ -120,6 +126,11 @@ function applyInbox(s: BarState, doc: Inbox, ctx: Ctx, f: Flags, booting: boolea
   }
 
   if ((held === null || thought.id !== held.id) && thought.id !== s.dismissedId) {
+    // The companion reopened the held thought and promoted a pending capture in the same document: the held
+    // thought still ended as restored, so count it. No banner: the new cue must be on screen.
+    if (!booting && x !== null && result !== null && result.thoughtId === x.id && result.outcome === "reopened") {
+      countRestored(s, x, ctx.now);
+    }
     // The capture time is the computer's clock; elapsed time uses the bar's, so never start in the bar's future.
     let since = Math.min(thought.capturedAt, ctx.now);
     // A capture replacing a hold begun on the bar is the same interruption: keep the earlier start.

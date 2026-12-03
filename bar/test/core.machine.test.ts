@@ -568,3 +568,65 @@ test("fix 5: the closing document cancels a resume request in flight", () => {
   assert.equal(docs[0]!.open, false);
   assert.equal(docs[0]!.resume, null);
 });
+
+// A reopen result for the held thought arriving with a newly promoted thought: the held one is counted once.
+const atSwap = T0 + 20 * MIN;
+const reopenedA = { thoughtId: "tA", requestId: "id1", outcome: "reopened" as const };
+
+test("adopt with a reopened result for the held thought counts it once and shows the new cue", () => {
+  const { results } = run([
+    [T0, inbox(1, thoughtA)],
+    [T0 + 1000, START],
+    [atSwap, inbox(2, thoughtB, reopenedA)],
+  ]);
+  assert.deepEqual(results[1].state.stats, { day: DAY, count: 0, awayMs: 0 });
+  const r = results[2];
+  assert.deepEqual(r.state.stats, { day: DAY, count: 1, awayMs: atSwap - thoughtA.capturedAt });
+  assert.equal(r.state.mode, "held");
+  assert.equal(r.state.held?.id, "tB");
+  assert.equal(r.state.page, 0);
+  assert.equal(r.state.request, null);
+  assert.equal(r.state.banner, null);
+  assert.deepEqual(types(r.effects), ["led", "persist", "outbox"]);
+  const persisted = r.effects.find((e) => e.type === "persist");
+  assert.deepEqual(persisted?.type === "persist" ? persisted.data.stats : null, { day: DAY, count: 1, awayMs: atSwap - thoughtA.capturedAt });
+  assert.equal(outboxes(r.effects)[0].heldId, "tB");
+});
+
+test("adopt with a reopened result at boot does not count the held thought", () => {
+  const first = run([[T0, inbox(1, thoughtA)], [T0 + 1000, START]]);
+  const saved = toPersisted(first.state);
+  const { results } = run([[atSwap, { type: "boot", saved, inbox: { v: 1, seq: 2, thought: thoughtB, result: reopenedA } }]]);
+  assert.equal(results[0].state.held?.id, "tB");
+  assert.deepEqual(results[0].state.stats, { day: DAY, count: 0, awayMs: 0 });
+});
+
+test("adopt with a reopened result naming another thought does not count the held thought", () => {
+  const { results } = run([
+    [T0, inbox(1, thoughtA)],
+    [T0 + 1000, START],
+    [atSwap, inbox(2, thoughtB, { thoughtId: "tOther", requestId: "id1", outcome: "reopened" })],
+  ]);
+  assert.equal(results[2].state.held?.id, "tB");
+  assert.deepEqual(results[2].state.stats, { day: DAY, count: 0, awayMs: 0 });
+});
+
+test("adopt with a retry result for the held thought does not count it", () => {
+  const { results } = run([
+    [T0, inbox(1, thoughtA)],
+    [T0 + 1000, START],
+    [atSwap, inbox(2, thoughtB, { thoughtId: "tA", requestId: "id1", outcome: "retry" })],
+  ]);
+  assert.equal(results[2].state.held?.id, "tB");
+  assert.deepEqual(results[2].state.stats, { day: DAY, count: 0, awayMs: 0 });
+});
+
+test("adopt with a reopened result naming a standalone held thought does not count it", () => {
+  const { results } = run([
+    [T0, START],
+    [atSwap, inbox(1, thoughtB, { thoughtId: "id1", requestId: "x", outcome: "reopened" })],
+  ]);
+  assert.equal(results[0].state.held?.id, "id1");
+  assert.equal(results[1].state.held?.id, "tB");
+  assert.deepEqual(results[1].state.stats, { day: DAY, count: 0, awayMs: 0 });
+});

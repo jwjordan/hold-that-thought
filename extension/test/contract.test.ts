@@ -492,19 +492,26 @@ test("contract 20: extension reinstalled while the bar holds a linked thought: t
   assert.equal(c.extIdle(), true);
 });
 
-test("contract 21: Start on the bar with a second capture pending: the pending capture becomes the held thought on the bar", async () => {
+test("contract 21: Start on the bar with a second capture pending: the held thought is counted once and the pending capture becomes the held thought on the bar", async () => {
   const c = world();
   await captureHeld(c);
   c.openPage(URL_B, TITLE_B, "the pending one");
   await c.capture();
   const b = c.ext().pending!.thoughtId;
+  assert.equal(c.device.view().statsCount, 0);
   c.device.press("start");
   await c.advance(3000);
   assert.equal(c.tabActions(), 1);
   assert.equal(c.ext().thought?.thoughtId, b);
   assert.equal(c.ext().pending, null);
   assert.equal(c.device.state!.held?.id, b);
+  assert.equal(c.device.view().mode, "held");
   assert.equal(c.device.view().cue, "the pending one");
+  assert.equal(c.device.view().statsCount, 1, "the reopened thought is counted");
+  assert.ok(c.device.state!.stats.awayMs > 0, "its away time is added");
+  await c.advance(10000);
+  assert.equal(c.device.view().statsCount, 1, "counted exactly once");
+  assert.equal(c.tabActions(), 1);
 });
 
 test("contract 14 (setup): a capture whose cue is the page title", async () => {
