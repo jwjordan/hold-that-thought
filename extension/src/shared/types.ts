@@ -56,7 +56,7 @@ export interface CompanionState {
 }
 
 export type Request =
-  | { type: "getState"; opening?: boolean } // opening: the popup has just opened
+  | { type: "getState"; opening?: boolean } // opening: the popup has just opened (wakes a parked loop)
   | { type: "capture" } // from the popup button; the command calls the same handler
   | { type: "reopen" } // restore from the computer side
   | { type: "forget" }

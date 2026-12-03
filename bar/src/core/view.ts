@@ -1,4 +1,5 @@
 /** What the drawing code needs from the state, with nothing device-specific. */
+import { awayOf } from "./machine.ts";
 import type { BarState, Ctx, Mode } from "./types.ts";
 
 const MINUTE_MS = 60000;
@@ -13,7 +14,7 @@ export interface ViewModel {
   cue: string;
   /** The selected activity label. */
   activity: string;
-  /** Whole minutes held; 0 in ready. */
+  /** Whole minutes held, at most MAX_AWAY_MS; 0 in ready. */
   elapsedMin: number;
   /** Whole minutes of the banner's time away; 0 otherwise. */
   awayMin: number;
@@ -39,7 +40,7 @@ export function viewOf(state: BarState, ctx: Ctx): ViewModel {
   } else if (held !== null) {
     cue = held.cue;
     heldLinked = held.linked;
-    elapsedMin = ctx.now > held.since ? Math.floor((ctx.now - held.since) / MINUTE_MS) : 0;
+    elapsedMin = Math.floor(awayOf(held, ctx.now) / MINUTE_MS);
   }
   return {
     mode: state.mode,

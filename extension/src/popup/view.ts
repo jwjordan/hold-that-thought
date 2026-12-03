@@ -2,8 +2,8 @@
  * Pure rendering decisions for the popup: state, shortcut and clock in, a plain description out.
  * No DOM and no chrome.* here, so every case is testable in Node.
  */
-import { normalizeAddress } from "../background/barClient.ts";
-import { DEFAULT_BAR_ADDRESS, type CompanionState, type LinkStatus } from "../shared/types.ts";
+import { normalizeAddress, permissionPattern } from "../background/barClient.ts";
+import { type CompanionState, type LinkStatus } from "../shared/types.ts";
 
 /** Chrome's page for assigning extension shortcuts. */
 export const SHORTCUTS_URL = "chrome://extensions/shortcuts";
@@ -108,14 +108,15 @@ export type AddressPlan =
   | { ok: false; error: string }
   | { ok: true; address: string; origin: string | null }; // origin: the permission pattern to request, or null
 
-/**
- * Normalises what the user typed and says which optional host permission it needs. The default USB address is
- * covered by host_permissions and needs none. The pattern has no port: Chrome match patterns cover every port.
- */
+/** Normalises what the user typed and says which optional host permission it needs (see permissionPattern). */
 export function planAddress(raw: string): AddressPlan {
   const address = normalizeAddress(raw);
   if (address === null) return { ok: false, error: "Enter an http or https address, such as 192.168.1.20." };
-  const url = new URL(address);
-  if (url.origin === new URL(DEFAULT_BAR_ADDRESS).origin) return { ok: true, address, origin: null };
-  return { ok: true, address, origin: `${url.protocol}//${url.hostname}/*` };
+  return { ok: true, address, origin: permissionPattern(address) };
+}
+
+/** The host an address field names, lower case, or "" when it is not an address. Compares fields, not bars. */
+export function addressHost(raw: string): string {
+  const address = normalizeAddress(raw);
+  return address === null ? "" : new URL(address).hostname;
 }

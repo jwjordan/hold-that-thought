@@ -1,6 +1,6 @@
 /** Popup wiring: sends Requests, renders describe(state). All user text goes through textContent. */
 import { STATE_KEY, type CompanionState, type Request, type Response } from "../shared/types.ts";
-import { COMMAND_NAME, describe, planAddress, SHORTCUTS_URL, testText, type View } from "./view.ts";
+import { addressHost, COMMAND_NAME, describe, planAddress, SHORTCUTS_URL, testText, type View } from "./view.ts";
 
 function el<T extends HTMLElement = HTMLElement>(id: string): T {
   const found = document.getElementById(id);
@@ -16,6 +16,8 @@ let lastState: CompanionState | null = null;
 let lastError: string | null = null;
 let shortcut: string | undefined;
 let formFilled = false;
+/** The host the password field's password belongs to. */
+let passwordHost = "";
 
 async function send(req: Request): Promise<Response | null> {
   try {
@@ -81,6 +83,7 @@ function render(): void {
   if (!formFilled) {
     el<HTMLInputElement>("address").value = lastState.bar.address;
     el<HTMLInputElement>("password").value = lastState.bar.password;
+    passwordHost = addressHost(lastState.bar.address);
     formFilled = true;
   }
 }
@@ -109,6 +112,13 @@ el("set-shortcut").addEventListener("click", (event) => {
 });
 
 const barMessage = (text: string): void => setText("bar-message", text);
+
+// A password is never carried over to another host: changing the address to a different host empties it.
+el<HTMLInputElement>("address").addEventListener("change", () => {
+  const host = addressHost(el<HTMLInputElement>("address").value);
+  if (host !== passwordHost) el<HTMLInputElement>("password").value = "";
+  passwordHost = host;
+});
 
 el<HTMLFormElement>("bar-form").addEventListener("submit", (event) => {
   event.preventDefault();
@@ -161,5 +171,5 @@ chrome.storage.onChanged.addListener((changes, area) => {
 // Keep "how long ago" current while the popup stays open.
 setInterval(render, 30_000);
 
-// The first request says the popup opened: the companion then checks the bar for a thought it no longer holds.
+// The first request says the popup opened: while a thought is held, the companion then tries the bar at once.
 void readShortcut().then(() => send({ type: "getState", opening: true }));

@@ -1,4 +1,7 @@
-/** main.ts against a fake `chrome`: the browser session id survives an extension update or reload. */
+/**
+ * main.ts against a fake `chrome`. Like Chrome, the fake empties chrome.storage.session when the browser restarts
+ * and when the extension is reloaded or updated, so the browser session id changes then and only then.
+ */
 import assert from "node:assert/strict";
 import { mock, test } from "node:test";
 import { STATE_KEY, type CompanionState } from "../src/shared/types.ts";
@@ -26,7 +29,7 @@ const settle = async () => {
   for (let i = 0; i < 20; i++) await new Promise<void>((r) => setImmediate(r));
 };
 
-test("the session id is created lazily and kept across onInstalled and onStartup", async () => {
+test("the session id is created lazily, stable while the session lasts, and new after an update or a browser restart", async () => {
   // Timers never fire on their own here, so the loop cannot keep the test running.
   mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
   globalThis.fetch = (async () => {
@@ -63,10 +66,26 @@ test("the session id is created lazily and kept across onInstalled and onStartup
     assert.equal(typeof id, "string");
     assert.equal(state.thought?.browserSessionId, id);
 
+    const capturedId = async (): Promise<unknown> => {
+      onCommand.fire("hold-that-thought");
+      await settle();
+      const s = (await local.get(STATE_KEY))[STATE_KEY] as CompanionState;
+      return s.pending?.browserSessionId;
+    };
+    assert.equal(await capturedId(), id, "a second capture in the same session keeps the id");
+
+    session.clear(); // Chrome empties session storage when the extension is updated or reloaded
     onInstalled.fire({ reason: "update" });
+    await settle();
+    const afterUpdate = await capturedId();
+    assert.equal(typeof afterUpdate, "string");
+    assert.notEqual(afterUpdate, id, "an update gives a new id");
+    assert.equal(await capturedId(), afterUpdate, "and it is stable until the next one");
+
+    session.clear(); // and when the browser restarts
     onStartup.fire();
     await settle();
-    assert.equal(session.get("browserSessionId"), id, "an update or reload keeps the id");
+    assert.notEqual(await capturedId(), afterUpdate, "a browser restart gives a new id");
   } finally {
     mock.timers.reset();
   }

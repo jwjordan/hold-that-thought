@@ -9,7 +9,7 @@ Use Node 24. With the bar connected over USB:
 ```sh
 npm ci
 npm test              # unit tests on Node
-npm run typecheck     # tsc
+npm run typecheck     # tsc twice: the app (tsconfig.json), then the tests (tsconfig.test.json)
 npm run build         # busy-cli build: writes dist/app.jwjordan.hold_that_thought.tgz
 npm run app:install   # install the build on the bar
 npm run app:run       # start it

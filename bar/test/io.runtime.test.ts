@@ -15,6 +15,7 @@ function harness(opts: {
   settings?: () => Promise<{ version: number; values: Record<string, unknown> }>;
   write?: (text: string) => Promise<unknown>;
   day?: (ms: number) => string;
+  saved?: string;
 } = {}) {
   const t = new FakeTimers();
   let handler: ((e: BusyInputEvent) => void) | null = null;
@@ -23,6 +24,7 @@ function harness(opts: {
   const clears: Array<string[] | null> = [];
   const outbox: string[] = [];
   const store = new Map<string, string>();
+  if (opts.saved !== undefined) store.set(STORE_KEY, opts.saved);
   const reports: string[] = [];
   const deps: RuntimeDeps = {
     appVersion: "1.0.0",
@@ -139,6 +141,27 @@ test("a slow first read boots without the inbox after 1.5 s", async () => {
   slow.resolve({ kind: "ok", text: INBOX });
   await settle();
   assert.equal(modeOf(h.rt), "held", "the late answer is fed as an inbox event");
+  h.rt.stop();
+});
+
+test("a slow first read gets the boot treatment when it arrives: a restore made while the app was closed is not counted", async () => {
+  const before = harness({ inbox: () => Promise.resolve({ kind: "ok", text: INBOX }) });
+  before.rt.start();
+  await settle();
+  before.rt.stop();
+  const saved = before.store.get(STORE_KEY)!;
+
+  const reopened = JSON.stringify({ v: 1, seq: 5, thought: null, result: { thoughtId: "tA", requestId: "r1", outcome: "reopened" } });
+  const slow = deferred<ReadResult>();
+  const h = harness({ inbox: () => slow.promise, saved });
+  h.rt.start();
+  h.t.advance(1500);
+  await settle();
+  assert.equal(modeOf(h.rt), "held", "booted from the saved state alone");
+  slow.resolve({ kind: "ok", text: reopened });
+  await settle();
+  assert.equal(modeOf(h.rt), "ready", "cleared silently, no REOPENED");
+  assert.equal(h.rt.state?.stats.count, 0, "not counted");
   h.rt.stop();
 });
 

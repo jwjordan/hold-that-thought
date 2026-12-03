@@ -36,12 +36,13 @@ export interface WindowsApi {
 export interface FetchResponseLike {
   ok: boolean;
   status: number;
+  headers: { get(name: string): string | null };
   text(): Promise<string>;
 }
 
 export type FetchLike = (
   url: string,
-  init: { method: string; headers: Record<string, string>; body?: string; signal: AbortSignal },
+  init: { method: string; headers: Record<string, string>; body?: string; signal: AbortSignal; redirect: "error" },
 ) => Promise<FetchResponseLike>;
 
 export interface Scheduler {
@@ -76,6 +77,8 @@ export interface Deps extends RestoreDeps {
   onLoopRunning(running: boolean): void;
   /** Shows the toolbar badge and tooltip (main.ts calls chrome.action). Called only when the badge changes. */
   setBadge?(badge: Badge): void | Promise<void>;
+  /** True when the extension holds this host permission (main.ts asks chrome.permissions.contains). */
+  hasOrigin(pattern: string): Promise<boolean>;
   /** Per-request timeout for bar calls; 2000 unless a test shortens it. */
   barTimeoutMs?: number;
 }

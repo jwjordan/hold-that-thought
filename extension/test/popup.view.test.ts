@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ageText, describe, linkText, planAddress } from "../src/popup/view.ts";
+import { readFileSync } from "node:fs";
+import { addressHost, ageText, describe, linkText, planAddress } from "../src/popup/view.ts";
 import { defaultState, type CompanionState, type LinkStatus, type ThoughtRecord } from "../src/shared/types.ts";
 
 const T = 1_750_000_000_000;
@@ -130,4 +131,20 @@ test("address planning: rejected input", () => {
   for (const raw of ["", "   ", "ftp://10.0.4.20", "http://user:pw@10.0.4.20", "http://10.0.4.20/?q=1", "http://"]) {
     assert.equal(planAddress(raw).ok, false, raw);
   }
+});
+
+test("address host: what decides whether an address edit empties the password field", () => {
+  assert.equal(addressHost("192.168.1.20"), "192.168.1.20");
+  assert.equal(addressHost(" http://192.168.1.20:8080/ "), "192.168.1.20", "a port or a slash is the same host");
+  assert.equal(addressHost("https://Bar.Example.com"), "bar.example.com");
+  assert.notEqual(addressHost("192.168.1.21"), addressHost("192.168.1.20"));
+  assert.equal(addressHost("ftp://x"), "");
+  assert.equal(addressHost(""), "");
+});
+
+test("the popup empties the password when the address names another host, and says the password is unencrypted", () => {
+  const html = readFileSync(new URL("../src/popup/popup.html", import.meta.url), "utf8");
+  assert.ok(html.includes("The password is sent unencrypted on your local network."));
+  const script = readFileSync(new URL("../src/popup/popup.ts", import.meta.url), "utf8");
+  assert.match(script, /addressHost\(/);
 });

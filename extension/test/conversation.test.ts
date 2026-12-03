@@ -398,6 +398,7 @@ test("13. requests go only to the configured address; logs never carry cue, titl
   const other = new FakeBar("http://192.168.7.9:8080");
   w.deps.fetch = other.fetch;
   w.restartWorker();
+  w.origins.add("http://192.168.7.9/*"); // granted by the popup's permissions.request
   const set = await w.bg.handle({ type: "setBar", address: "192.168.7.9:8080/", password: "pw" });
   assert.equal(set.ok, true);
   assert.equal(set.state.bar.address, "http://192.168.7.9:8080");

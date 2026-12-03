@@ -266,6 +266,7 @@ export class Contract {
       scheduler,
       keepAlive: () => {},
       onLoopRunning: () => {},
+      hasOrigin: async () => false,
       barTimeoutMs: 50,
     };
   }

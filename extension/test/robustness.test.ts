@@ -1,4 +1,4 @@
-/** Stalled and refusing bars, the pending capture, notices, closed-app requests, orphan thoughts and the loop's alarm mode. */
+/** Stalled and refusing bars, the pending capture, notices, closed-app requests and the loop's alarm mode. */
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { parseInbox, serializeInbox, serializeOutbox, type Outbox } from "../../bar/shared/protocol.ts";
@@ -9,7 +9,18 @@ import { PARK_AFTER_MS, WAITING_INTERVAL_MS } from "../src/background/loop.ts";
 import { plan } from "../src/background/sync.ts";
 import { DENIED_TEXT, describe, testText } from "../src/popup/view.ts";
 import { defaultState, type CompanionState } from "../src/shared/types.ts";
-import { captureAndSync, FakeBar, INBOX_PATH, makeWorld, openPage, OUTBOX_PATH, type World } from "./fakes.ts";
+import { Background } from "../src/background/background.ts";
+import {
+  captureAndSync,
+  FakeBar,
+  FakeScheduler,
+  FakeStorage,
+  INBOX_PATH,
+  makeWorld,
+  openPage,
+  OUTBOX_PATH,
+  type World,
+} from "./fakes.ts";
 
 const cfg = { address: "http://10.0.4.20", password: "pw" };
 const sleep = (ms: number) => new Promise<"hung">((r) => setTimeout(() => r("hung"), ms));
@@ -21,7 +32,12 @@ const settle = async () => {
 
 test("bar client: an answer whose body never arrives times out like no answer, for every call", async () => {
   // Headers arrive, then the body stalls; this fake does not even honour the abort signal.
-  const stall: FetchLike = async () => ({ ok: true, status: 200, text: () => new Promise<string>(() => {}) });
+  const stall: FetchLike = async () => ({
+    ok: true,
+    status: 200,
+    headers: { get: () => null },
+    text: () => new Promise<string>(() => {}),
+  });
   const c = new BarClient(stall, 30);
   assert.deepEqual(await Promise.race([c.readOutbox(cfg), sleep(1000)]), { kind: "unreachable" });
   assert.deepEqual(await Promise.race([c.readInbox(cfg), sleep(1000)]), { kind: "unreachable" });
@@ -74,7 +90,7 @@ for (const status of [401, 403]) {
     const s = w.storage.state();
     assert.equal(s.link.status, "denied");
     assert.equal(w.bar.requests.filter((r) => r.method === "POST").length, 0, "no write attempted while denied");
-    assert.deepEqual(badgeOf(s), { text: "1", color: BADGE_GREY, title: "Holding: waiting for the bar" });
+    assert.deepEqual(badgeOf(s), { text: "1", color: BADGE_GREY, title: "Holding: the bar refused the password" });
     const v = describe(s, "", w.clock.t);
     assert.equal(v.kind === "held" ? v.link : "?", "The bar refused the password. Check Bar connection.");
     assert.deepEqual(w.scheduler.timeouts.map((t) => t.ms), [WAITING_INTERVAL_MS], "rounds at the slow interval");
@@ -179,11 +195,6 @@ const clears: [string, (w: World) => Promise<void>][] = [
     w.actor.pressStart();
     await w.bg.engine.round();
   }],
-  ["a failed reopen from the bar", async (w) => {
-    w.browser.failOn.add("tabs.update");
-    w.actor.pressStart();
-    await w.bg.engine.round();
-  }],
   ["a reopen from the popup", async (w) => void (await w.bg.handle({ type: "reopen" }))],
   ["a dismissal on the bar", async (w) => {
     w.actor.dismiss();
@@ -223,6 +234,22 @@ test("a refusal notice is cleared by a successful capture", async () => {
   assert.equal(w.storage.state().notice, null);
 });
 
+test("a reopen from the bar that ends in retry keeps the notice: nothing ended", async () => {
+  const w = makeWorld();
+  openPage(w);
+  w.browser.selection = "held";
+  const id = await captureAndSync(w);
+  await refuse(w);
+  const notice = w.storage.state().notice;
+  w.browser.failOn.add("tabs.update");
+  w.actor.pressStart();
+  await w.bg.engine.round();
+  const s = w.storage.state();
+  assert.equal(s.lastResult?.outcome, "retry");
+  assert.equal(s.thought?.thoughtId, id);
+  assert.equal(s.notice, notice);
+});
+
 // --- 8. a resume request in a closed app's outbox ---
 
 const outbox = (over: Partial<Outbox>): string =>
@@ -246,75 +273,40 @@ test("plan and rounds ignore a resume request when the outbox says the app is cl
   assert.equal(w.storage.state().link.status, "app-closed");
 });
 
-// --- 9. an orphan thought on the bar ---
+// --- 9. a companion that holds nothing never reads or writes the bar ---
 
-function orphanWorld(): World {
+test("the popup's first getState answers without any request to the bar when nothing is held", async () => {
   const w = makeWorld();
   w.bar.files.set(
     INBOX_PATH,
-    serializeInbox({ v: 1, seq: 7, thought: { id: "lost1", capturedAt: w.clock.t, cue: "lost" }, result: null }),
+    serializeInbox({ v: 1, seq: 7, thought: { id: "other1", capturedAt: w.clock.t, cue: "elsewhere" }, result: null }),
   );
-  w.actor.step(); // the bar adopts it
-  return w;
-}
-
-const inboxReads = (w: World) =>
-  w.bar.requests.filter((r) => r.method === "GET" && new URL(r.url).searchParams.get("path") === INBOX_PATH).length;
-
-test("worker start with nothing held: an orphan thought in inbox.json is cleared by the normal loop", async () => {
-  const w = orphanWorld();
-  assert.equal(w.actor.held, "lost1");
-  const seq = (await w.bg.store.read()).inboxSeq;
   await w.bg.start();
-  await settle();
-  assert.equal(inboxReads(w), 1);
-  assert.equal(w.storage.state().inboxSeq, seq + 1);
-  for (let i = 0; i < 3; i++) {
-    await w.bg.engine.round();
-    w.actor.step();
-  }
-  assert.equal(parseInbox(w.bar.files.get(INBOX_PATH)!)!.thought, null);
-  assert.equal(w.actor.held, null, "the bar dropped the orphan");
-  assert.equal(w.storage.state().inboxDirty, false);
-  await w.bg.start();
-  assert.equal(inboxReads(w), 1, "once per worker start");
-});
-
-test("popup open checks once; later state refreshes do not read the bar", async () => {
-  const w = orphanWorld();
-  await w.bg.handle({ type: "getState" });
-  assert.equal(inboxReads(w), 0);
   const r = await w.bg.handle({ type: "getState", opening: true });
-  assert.equal(inboxReads(w), 1);
-  assert.equal(r.state.inboxDirty, true);
+  await settle();
+  assert.equal(r.ok, true);
+  assert.equal(w.bar.requests.length, 0);
+  assert.equal(w.storage.state()?.inboxDirty ?? false, false);
 });
 
-test("no orphan check while something is held or dirty, and none repeated for an unreachable or refusing bar", async () => {
-  const w = orphanWorld();
+test("an idle second companion on the same bar leaves the first one's thought in place", async () => {
+  const w = makeWorld();
   openPage(w);
-  await w.bg.handle({ type: "capture" });
-  const before = inboxReads(w);
-  await w.bg.handle({ type: "getState", opening: true });
-  assert.equal(inboxReads(w), before, "a thought is held");
+  w.browser.selection = "the first one's";
+  const id = await captureAndSync(w);
+  w.actor.step();
+  assert.equal(w.actor.held, id);
+  const inbox = w.bar.files.get(INBOX_PATH);
 
-  const v = orphanWorld();
-  v.bar.online = false;
-  await v.bg.start();
+  // Another Chrome profile: its own storage and worker, the same bar.
+  const other = new Background({ ...w.deps, storage: new FakeStorage(), scheduler: new FakeScheduler() });
+  await other.start();
+  await other.handle({ type: "getState", opening: true });
+  await other.engine.round();
   await settle();
-  assert.equal(v.bar.requests.length, 1, "one attempt");
-  assert.equal(v.storage.state()?.inboxDirty ?? false, false);
-  v.bar.answerStatus = 401;
-  v.bar.online = true;
-  await v.bg.start();
-  await settle();
-  assert.equal(v.bar.requests.length, 1, "not retried by the same worker");
-
-  const u = orphanWorld();
-  const seq = u.storage.state()?.inboxSeq;
-  u.bar.files.set(INBOX_PATH, serializeInbox({ v: 1, seq: 8, thought: null, result: null }));
-  await u.bg.start();
-  await settle();
-  assert.equal(u.storage.state()?.inboxSeq, seq, "an empty inbox needs nothing");
+  w.actor.step();
+  assert.equal(w.bar.files.get(INBOX_PATH), inbox, "inbox.json untouched");
+  assert.equal(w.actor.held, id);
 });
 
 // --- 10. the loop when no bar answers ---
@@ -386,3 +378,90 @@ for (const [name, prepare] of [
     }
   });
 }
+
+test("opening the popup wakes a parked loop: a round at once, two more minutes on the timer, the reply not held up", async () => {
+  const w = makeWorld();
+  w.bar.online = false;
+  openPage(w);
+  await w.bg.handle({ type: "capture" });
+  await runLoop(w, PARK_AFTER_MS + 60_000);
+  assert.equal(parked(w), true);
+
+  // The bar hangs: a round now lasts the 50 ms request timeout, and the popup's reply must not wait for it.
+  w.bar.online = true;
+  w.bar.delayMs = 10_000;
+  const requests = w.bar.requests.length;
+  const reply = await Promise.race([w.bg.handle({ type: "getState", opening: true }), sleep(30)]);
+  assert.notEqual(reply, "hung", "the popup's reply did not wait for the round");
+  assert.equal(w.bg.loop.running, true);
+  assert.ok(w.bar.requests.length > requests, "a round started at once");
+  await sleep(120);
+  await settle();
+  w.bar.delayMs = 0;
+  w.bar.online = false;
+  assert.deepEqual(w.scheduler.timeouts.map((t) => t.ms), [WAITING_INTERVAL_MS], "back on the timer");
+  await runLoop(w, PARK_AFTER_MS - 10_000);
+  assert.equal(w.bg.loop.running, true, "two more minutes from the popup's opening");
+  await runLoop(w, 30_000);
+  assert.equal(parked(w), true);
+
+  // A plain refresh is not an action.
+  const before = w.bar.requests.length;
+  await w.bg.handle({ type: "getState" });
+  await settle();
+  assert.equal(parked(w), true);
+  assert.equal(w.bar.requests.length, before);
+});
+
+// --- 11. hardening ---
+
+test("bar client: every request is sent with redirect error", async () => {
+  const w = makeWorld();
+  openPage(w);
+  w.browser.selection = "redirects";
+  await captureAndSync(w);
+  w.bar.dirs.clear(); // the write then goes through mkdir too
+  await w.bg.handle({ type: "forget" });
+  await w.bg.engine.round();
+  await w.bg.handle({ type: "testBar" });
+  await w.bg.bar.ping(w.storage.state().bar); // asked only when the outbox read gets no answer
+  const kinds = new Set(w.bar.requests.map((r) => new URL(r.url).pathname));
+  for (const p of ["/api/storage/read", "/api/storage/write", "/api/storage/mkdir", "/api/version"]) assert.ok(kinds.has(p), p);
+  for (const r of w.bar.requests) assert.equal(r.redirect, "error", r.url);
+});
+
+test("bar client: an answer announced as larger than 65,536 bytes is an error and its body is never read", async () => {
+  const bar = new FakeBar();
+  bar.files.set(OUTBOX_PATH, serializeOutbox({
+    v: 1, seq: 1, app: "0.1.0", open: true, seenSeq: 0, heldId: null, dismissedId: null, resume: null,
+  }));
+  bar.files.set(INBOX_PATH, serializeInbox({ v: 1, seq: 1, thought: null, result: null }));
+  const c = new BarClient(bar.fetch, 100);
+  bar.contentLength = 65_537;
+  assert.deepEqual(await c.readOutbox(cfg), { kind: "error" });
+  assert.deepEqual(await c.readInbox(cfg), { kind: "error" });
+  assert.equal(await c.ping(cfg), false);
+  assert.equal(bar.bodiesRead, 0);
+  bar.contentLength = 65_536;
+  assert.equal((await c.readOutbox(cfg)).kind, "ok");
+  bar.contentLength = null;
+  assert.equal((await c.readInbox(cfg)).kind, "ok");
+});
+
+test("setBar refuses an address the extension holds no host permission for; the default address needs none", async () => {
+  const w = makeWorld();
+  const refused = await w.bg.handle({ type: "setBar", address: "192.168.1.20", password: "pw" });
+  assert.equal(refused.ok, false);
+  assert.equal(refused.ok ? "" : refused.error, "Not saved: Chrome has no permission to reach 192.168.1.20.");
+  assert.deepEqual(refused.state.bar, { address: "http://10.0.4.20", password: "" });
+
+  w.origins.add("http://192.168.1.20/*");
+  const saved = await w.bg.handle({ type: "setBar", address: "192.168.1.20:8080", password: "pw" });
+  assert.equal(saved.ok, true);
+  assert.deepEqual(saved.state.bar, { address: "http://192.168.1.20:8080", password: "pw" });
+
+  w.origins.clear();
+  const back = await w.bg.handle({ type: "setBar", address: "10.0.4.20", password: "" });
+  assert.equal(back.ok, true);
+  assert.equal(back.state.bar.address, "http://10.0.4.20");
+});

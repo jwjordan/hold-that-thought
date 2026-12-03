@@ -13,8 +13,10 @@ const newId = (): string => makeId(Date.now(), Math.random);
 let sessionLookup: Promise<string> | null = null;
 
 /**
- * The browser session's id, created on first use. chrome.storage.session is emptied when the browser restarts but
- * survives an extension update or reload, so the id changes exactly when saved tab and window ids go stale.
+ * The browser session's id, created on first use. chrome.storage.session is emptied when the browser restarts and
+ * also when the extension is reloaded or updated. So the id changes whenever saved tab and window ids go stale, and
+ * also after an update: the next restore then opens the saved address in a new tab instead of focusing the old one.
+ * That is acceptable, because the activeTab grant is gone after an update too.
  */
 function sessionId(): Promise<string> {
   // One lookup at a time, so two first uses cannot create two ids.
@@ -51,6 +53,7 @@ const deps: Deps = {
     update: (windowId, props) => chrome.windows.update(windowId, props),
   },
   fetch: (url, init) => fetch(url, init),
+  hasOrigin: (pattern) => chrome.permissions.contains({ origins: [pattern] }),
   now: () => Date.now(),
   newId,
   sessionId,
@@ -101,6 +104,6 @@ chrome.runtime.onStartup.addListener(() => bg.loop.kick());
 
 chrome.runtime.onInstalled.addListener(() => bg.loop.kick());
 
-// A worker woken for any event shows the badge, resumes the loop if a thought is held (one storage read when
-// nothing is) and, once, clears a thought left on the bar that this companion no longer holds.
+// A worker woken for any event shows the badge and resumes the loop if a thought is held (one storage read when
+// nothing is). A companion that holds nothing never reads or writes the bar.
 void bg.start();

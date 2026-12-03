@@ -54,6 +54,23 @@ test("foldToAscii transliterates Cyrillic (Russian and Ukrainian, both cases)", 
   assert.equal(foldToAscii("за́мок"), "zamok", "a stress mark is dropped");
 });
 
+test("foldToAscii: a double prime stays one double quote; the map runs before and after decomposition", () => {
+  assert.equal(foldToAscii("12\u2033"), '12"');
+  assert.equal(foldToAscii("5\u2032 10\u2033"), "5' 10\"");
+  assert.equal(foldToAscii("a\ufe58b"), "a-b", "a decomposition the map knows is still mapped");
+});
+
+test("foldToAscii transliterates Belarusian, Serbian, Macedonian and Bulgarian letters, both cases", () => {
+  assert.equal(foldToAscii("\u045e \u040e"), "u U"); // Belarusian short u
+  assert.equal(foldToAscii("\u0458 \u0408 \u0459 \u0409 \u045a \u040a \u045f \u040f"), "j J lj Lj nj Nj dz Dz");
+  assert.equal(foldToAscii("\u0452 \u0402 \u045b \u040b"), "dj Dj c C"); // Serbian dje, tshe
+  assert.equal(foldToAscii("\u045c \u040c \u0453 \u0403 \u0455 \u0405"), "k K g G dz Dz"); // Macedonian kje, gje, dze
+  assert.equal(foldToAscii("\u045d \u040d \u0450 \u0400"), "i I e E"); // Bulgarian i grave, ie grave
+  assert.equal(foldToAscii("\u040b\u0443\u043f\u0440\u0438\u0458\u0430"), "Cuprija"); // a Serbian town
+  // The same letters typed decomposed (base letter and combining mark) fold the same way.
+  assert.equal(foldToAscii("\u0443\u0306 \u043a\u0301 \u0438\u0300"), "u k i");
+});
+
 test("foldToAscii transliterates Greek, both cases, accents removed", () => {
   assert.equal(foldToAscii("Καλημέρα κόσμε"), "Kalimera kosme");
   assert.equal(foldToAscii("ΘΑΛΑΣΣΑ θάλασσα"), "ThALASSA thalassa");

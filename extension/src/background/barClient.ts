@@ -1,5 +1,5 @@
 import { deviceDataDir, INBOX_FILE, OUTBOX_FILE, parseOutbox, type Outbox } from "../../../bar/shared/protocol.ts";
-import { BAR_APP_ID } from "../shared/types.ts";
+import { BAR_APP_ID, DEFAULT_BAR_ADDRESS } from "../shared/types.ts";
 import type { FetchLike } from "./deps.ts";
 
 export interface BarConfig {
@@ -40,6 +40,9 @@ function failed(status: number): "missing" | "denied" | "error" {
   return "error";
 }
 
+/** An answer announced as larger than MAX_ANSWER_BYTES: an error answer (status 0) whose body was not read. */
+const TOO_LARGE: Answer = { ok: false, status: 0, text: "" };
+
 const isDenied = (a: Answer): boolean => a.status === 401 || a.status === 403;
 
 export const DATA_DIR = deviceDataDir(BAR_APP_ID);
@@ -59,6 +62,19 @@ export function normalizeAddress(raw: string): string | null {
   if (url.username !== "" || url.password !== "" || url.search !== "" || url.hash !== "") return null;
   return url.origin + url.pathname.replace(/\/+$/, "");
 }
+
+/**
+ * The optional host permission an address needs, or null for the default USB address (covered by host_permissions).
+ * The pattern has no port: Chrome match patterns cover every port.
+ */
+export function permissionPattern(address: string): string | null {
+  const url = new URL(address);
+  if (url.origin === new URL(DEFAULT_BAR_ADDRESS).origin) return null;
+  return `${url.protocol}//${url.hostname}/*`;
+}
+
+/** The largest answer read from the bar. Its documents are a few hundred bytes. */
+export const MAX_ANSWER_BYTES = 65_536;
 
 export class BarClient {
   private readonly fetchFn: FetchLike;
@@ -89,8 +105,14 @@ export class BarClient {
       }, this.timeoutMs);
     });
     const exchange = (async (): Promise<Answer | null> => {
-      const init = { method, headers, signal: controller.signal, ...(body === undefined ? {} : { body }) };
+      // A redirect is an error: the password header must never follow the request to another address.
+      const init = { method, headers, signal: controller.signal, redirect: "error" as const, ...(body === undefined ? {} : { body }) };
       const res = await this.fetchFn(url, init);
+      const length = res.headers.get("Content-Length");
+      if (length !== null && Number(length) > MAX_ANSWER_BYTES) {
+        controller.abort(); // the body is never read
+        return TOO_LARGE;
+      }
       return { ok: res.ok, status: res.status, text: await res.text() };
     })().catch(() => null);
     try {

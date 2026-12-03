@@ -5,8 +5,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { BADGE_AMBER, BADGE_GREY, badgeOf } from "../src/background/badge.ts";
+import { prepareCue } from "../../bar/shared/fold.ts";
 import { Contract, type Secrets, type WriteLog } from "./contract.harness.ts";
-import { INBOX_PATH, OUTBOX_PATH } from "./fakes.ts";
+import { OUTBOX_PATH } from "./fakes.ts";
 
 const URL_A = "https://docs.example.com/plan/q3?draft=1#budget";
 const TITLE_A = "Quarterly plan Zanzibar";
@@ -333,10 +334,7 @@ test("contract 13: a standalone hold does nothing on the computer; a capture the
   await c.advance(30_000);
   c.restartWorker();
   await c.advance(30_000);
-  // The only request: the worker start's one read of inbox.json (nothing held, clean), which finds no file.
-  const made = c.bar.requests.slice(requestsBefore);
-  assert.deepEqual(made.map((r) => r.method), ["GET"], "the extension never wrote to the bar");
-  assert.equal(new URL(made[0]!.url).searchParams.get("path"), INBOX_PATH);
+  assert.equal(c.bar.requests.length, requestsBefore, "the extension never contacted the bar");
   assert.equal(c.tabActions(), 0);
   assert.equal(c.ext() === undefined || c.ext().thought === null, true);
   assert.equal(c.extIdle(), true);
@@ -477,19 +475,23 @@ test("contract 19: an untitled page and a page titled with its address reach the
   await c.advance(3000);
   assert.equal(c.device.view().cue, "Saved page");
   assert.equal(c.ext().thought!.url, titled, "the address stays in the companion");
-});
+  await c.request("forget");
+  await c.advance(3000);
 
-test("contract 20: extension reinstalled while the bar holds a linked thought: the bar is cleared at the worker start", async () => {
-  const c = world();
-  await captureHeld(c);
-  assert.equal(c.device.view().mode, "held");
-  c.reinstall();
-  await c.advance(5000);
-  assert.equal(c.device.state!.held, null, "the orphan thought left the bar");
-  assert.equal(c.device.view().mode, "ready");
-  assert.equal(c.device.view().statsCount, 0, "not counted");
-  assert.equal(c.ext().inboxDirty, false);
-  assert.equal(c.extIdle(), true);
+  // Longer than the cue cap, and shown without its scheme: contract 14 checks these titles never reach the bar.
+  const long = "https://wiki.example.net/notes/" + "chapter-".repeat(50);
+  c.openPage(long, long.replace("https://", ""), null, false);
+  await c.capture();
+  await c.advance(3000);
+  assert.equal(c.device.view().cue, "Saved page");
+  await c.request("forget");
+  await c.advance(3000);
+
+  // An international domain: Chrome shows it in Unicode, the tab's URL holds it in punycode.
+  c.openPage("https://xn--bcher-kva.example/regal/neu", "bücher.example/regal/neu", null, false);
+  await c.capture();
+  await c.advance(3000);
+  assert.equal(c.device.view().cue, "Saved page");
 });
 
 test("contract 21: Start on the bar with a second capture pending: the held thought is counted once and the pending capture becomes the held thought on the bar", async () => {
@@ -533,7 +535,11 @@ test("contract 14: no byte written to the bar contains the page URL; the title a
         const u = new URL(s.url);
         assert.ok(!w.text.includes(u.hostname + u.pathname), "URL path in " + w.file);
         assert.ok(!w.text.includes(u.hostname), "host in " + w.file);
-        if (!s.titleIsCue) assert.ok(!w.text.includes(s.title), "title in " + w.file + ": " + w.text);
+        if (!s.titleIsCue) {
+          assert.ok(!w.text.includes(s.title), "title in " + w.file + ": " + w.text);
+          const folded = prepareCue(s.title); // the form the title would take on the bar
+          assert.ok(folded === "" || !w.text.includes(folded), "folded title in " + w.file + ": " + w.text);
+        }
       }
     }
   }

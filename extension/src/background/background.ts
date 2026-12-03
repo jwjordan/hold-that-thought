@@ -1,6 +1,6 @@
 import { defaultState, type CompanionState, type LinkStatus, type Request, type Response } from "../shared/types.ts";
 import { badgeOf, sameBadge, type Badge } from "./badge.ts";
-import { BarClient, normalizeAddress } from "./barClient.ts";
+import { BarClient, normalizeAddress, permissionPattern } from "./barClient.ts";
 import { captureFromTab } from "./capture.ts";
 import type { Deps } from "./deps.ts";
 import { Loop, PARK_AFTER_MS, roundInterval, type Next } from "./loop.ts";
@@ -15,10 +15,11 @@ export class Background {
   readonly loop: Loop;
   private readonly deps: Deps;
   private shownBadge: Badge | null = null;
-  /** When the user last acted (capture or a popup action); an action brings the loop back from the alarm. */
+  /**
+   * When the user last acted (capture, a popup action, or opening the popup while rounds are needed); an action
+   * brings the loop back from the alarm.
+   */
   private actedAt = -Infinity;
-  /** The orphan check has run for this worker's start. */
-  private startChecked = false;
 
   constructor(deps: Deps) {
     this.deps = deps;
@@ -50,21 +51,10 @@ export class Background {
     return roundInterval(status);
   }
 
-  /** A worker started: show the badge, resume the loop, and clear an orphan thought left on the bar once. */
+  /** A worker started: show the badge and resume the loop (which stops at once when nothing is held). */
   async start(): Promise<void> {
     await this.refreshBadge();
     this.loop.kick();
-    if (this.startChecked) return;
-    this.startChecked = true;
-    await this.clearOrphan();
-  }
-
-  private async clearOrphan(): Promise<void> {
-    try {
-      if (await this.engine.clearOrphan()) this.loop.kick();
-    } catch {
-      this.deps.log("orphan check failed");
-    }
   }
 
   /** Shows the badge for the stored state; main.ts calls it when a worker starts. */
@@ -111,7 +101,7 @@ export class Background {
   private async dispatch(req: Request): Promise<string | null> {
     switch (req.type) {
       case "getState":
-        if (req.opening === true) await this.clearOrphan();
+        if (req.opening === true) await this.wake();
         return null;
       case "capture":
         return this.capture();
@@ -146,6 +136,11 @@ export class Background {
       case "setBar": {
         const address = normalizeAddress(req.address);
         if (address === null) return "Enter an http or https address.";
+        // The popup asks Chrome for the permission first; this handler does not take its word for it.
+        const pattern = permissionPattern(address);
+        if (pattern !== null && !(await this.deps.hasOrigin(pattern))) {
+          return "Not saved: Chrome has no permission to reach " + new URL(address).host + ".";
+        }
         await this.engine.update((s) => bumped(s, { bar: { address, password: req.password }, notice: null }));
         this.loop.kick();
         return null;
@@ -161,6 +156,18 @@ export class Background {
         return null;
       }
     }
+  }
+
+  /**
+   * The popup opened. While rounds are needed this counts as the user acting: a loop parked on the alarm gets its
+   * two minutes back and a round starts at once, without the reply waiting for it. With nothing held, nothing
+   * happens: a companion that holds nothing never reads or writes the bar.
+   */
+  private async wake(): Promise<void> {
+    const s = await this.store.read();
+    if (s.thought === null && !s.inboxDirty && s.restoring === null) return;
+    this.actedAt = this.deps.now();
+    this.loop.kick();
   }
 
   /** Persists the thought (or the pending one) before anything else, then starts the loop. */

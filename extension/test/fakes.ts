@@ -145,6 +145,7 @@ export class FakeBrowser {
 export interface FakeResponse {
   ok: boolean;
   status: number;
+  headers: { get(name: string): string | null };
   text(): Promise<string>;
 }
 
@@ -159,7 +160,11 @@ export class FakeBar {
   answerStatus: number | null = null;
   /** When true, answers send their headers and then never finish the body. */
   stallBody = false;
-  requests: { url: string; method: string; headers: Record<string, string> }[] = [];
+  /** When set, every answer announces this Content-Length instead of its real length. */
+  contentLength: number | null = null;
+  requests: { url: string; method: string; headers: Record<string, string>; redirect: string }[] = [];
+  /** How many answer bodies were read. */
+  bodiesRead = 0;
   inboxWrites: string[] = [];
 
   constructor(base = DEFAULT_BAR_ADDRESS) {
@@ -172,7 +177,7 @@ export class FakeBar {
   }
 
   fetch: FetchLike = async (url, init) => {
-    this.requests.push({ url, method: init.method, headers: { ...init.headers } });
+    this.requests.push({ url, method: init.method, headers: { ...init.headers }, redirect: init.redirect });
     if (this.delayMs > 0) {
       await new Promise<void>((resolve, reject) => {
         const t = setTimeout(resolve, this.delayMs);
@@ -189,7 +194,16 @@ export class FakeBar {
     const res = (status: number, body = ""): FakeResponse => ({
       ok: status >= 200 && status < 300,
       status,
-      text: () => (this.stallBody ? new Promise<string>(() => {}) : Promise.resolve(body)),
+      headers: {
+        get: (name) =>
+          name.toLowerCase() === "content-length"
+            ? String(this.contentLength ?? new TextEncoder().encode(body).length)
+            : null,
+      },
+      text: () => {
+        this.bodiesRead++;
+        return this.stallBody ? new Promise<string>(() => {}) : Promise.resolve(body);
+      },
     });
     if (this.answerStatus !== null) return res(this.answerStatus, '{"error":"status"}');
     switch (u.pathname) {
@@ -349,6 +363,8 @@ export interface World {
   logs: string[];
   loopRunning: boolean[];
   deps: Deps;
+  /** Host permissions the extension holds, as match patterns (hasOrigin answers from this). */
+  origins: Set<string>;
   bg: Background;
   /** A fresh worker on the same storage, browser and bar. */
   restartWorker(wrap?: (d: Deps) => Deps): Background;
@@ -363,6 +379,7 @@ export function makeWorld(): World {
   const scheduler = new FakeScheduler();
   const logs: string[] = [];
   const loopRunning: boolean[] = [];
+  const origins = new Set<string>();
   let ids = 0;
   const deps: Deps = {
     storage,
@@ -384,6 +401,7 @@ export function makeWorld(): World {
     scheduler,
     keepAlive: () => {},
     onLoopRunning: (r) => loopRunning.push(r),
+    hasOrigin: async (pattern) => origins.has(pattern),
     barTimeoutMs: 50,
   };
   const world: World = {
@@ -396,6 +414,7 @@ export function makeWorld(): World {
     logs,
     loopRunning,
     deps,
+    origins,
     bg: new Background(deps),
     restartWorker(wrap) {
       world.bg = new Background(wrap ? wrap(deps) : deps);

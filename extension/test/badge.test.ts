@@ -35,6 +35,11 @@ test("badgeOf: the table", () => {
       title: "Holding: waiting for the bar",
     });
   }
+  assert.deepEqual(badgeOf(st({ thought: record, link: { status: "denied", lastOkAt: null } })), {
+    text: "1",
+    color: BADGE_GREY,
+    title: "Holding: the bar refused the password",
+  });
   const pending = badgeOf(st({ thought: record, pending: { ...record, thoughtId: "t2" }, notice: "Already holding" }));
   assert.deepEqual(pending, { text: "?", color: BADGE_AMBER, title: "Keep or replace?" });
   assert.deepEqual(badgeOf(st({ notice: "Only web pages can be held." })), {

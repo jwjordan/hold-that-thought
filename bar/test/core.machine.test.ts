@@ -1,8 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  BANNER_MS, LED_CAPTURE, RESUME_TIMEOUT_MS, initialState, outboxOf, step,
+  BANNER_MS, LED_CAPTURE, MAX_AWAY_MS, RESUME_TIMEOUT_MS, initialState, outboxOf, step, wakeAtOf,
 } from "../src/core/machine.ts";
+import { viewOf } from "../src/core/view.ts";
+import { heldHeader } from "../src/ui/copy.ts";
 import { toPersisted } from "../src/core/persist.ts";
 import type { BarEvent, BarState, Ctx, Effect, StepResult } from "../src/core/types.ts";
 import type { Inbox } from "../shared/protocol.ts";
@@ -319,6 +321,40 @@ test("scenario 9: restart with a held linked thought", () => {
   assert.deepEqual(types(cleared.effects), ["persist", "outbox"]);
   assert.equal(outboxes(cleared.effects).length, 1);
   assert.deepEqual(outboxes(cleared.effects)[0], { v: 1, seq: 2, app: "0.1.0", open: true, seenSeq: 5, heldId: null, dismissedId: null, resume: null });
+});
+
+test("a first inbox after boot gets the boot treatment: a restore while the app was closed is cleared, not counted", () => {
+  const first = run([[T0, inbox(4, thoughtA)]]);
+  const saved = toPersisted(first.state);
+  const reopened = { thoughtId: "tA", requestId: "r1", outcome: "reopened" as const };
+  const late: BarEvent = { type: "inbox", doc: { v: 1, seq: 5, thought: null, result: reopened }, first: true };
+  const silent = run([[T0 + MIN, { type: "boot", saved, inbox: null }], [T0 + 2 * MIN, late]]).state;
+  assert.equal(silent.mode, "ready");
+  assert.equal(silent.banner, null);
+  assert.equal(silent.stats.count, 0);
+
+  // The same document as an ordinary poll (not the first since start) shows REOPENED and counts.
+  const shown = run([[T0 + MIN, { type: "boot", saved, inbox: null }], [T0 + 2 * MIN, inbox(5, null, reopened)]]).state;
+  assert.equal(shown.mode, "reopened");
+  assert.equal(shown.stats.count, 1);
+});
+
+test("a clock step while held: the away time is capped at 24 hours for the view, the stats and the wake", () => {
+  assert.equal(MAX_AWAY_MS, 24 * 60 * MIN);
+  const unset = Date.UTC(1970, 0, 2); // the bar's clock before it is set
+  const held = run([[unset, inbox(4, { ...thoughtA, capturedAt: T0 })]]).state;
+  assert.equal(held.held?.since, unset, "adopted in the bar's past clock");
+  const ctx = makeCtx(T0);
+  const view = viewOf(held, ctx);
+  assert.equal(view.elapsedMin, 24 * 60);
+  assert.equal(heldHeader(view.elapsedMin), "HELD  24 H 0 MIN");
+  assert.equal(wakeAtOf(held, T0), null, "no minute wake: the capped header does not change");
+  const done = run([[T0, inbox(5, null, { thoughtId: "tA", requestId: "r1", outcome: "reopened" })]], { state: held }).state;
+  assert.deepEqual(done.stats, { day: DAY, count: 1, awayMs: MAX_AWAY_MS });
+  assert.equal(done.banner?.awayMs, MAX_AWAY_MS);
+
+  const recent = run([[T0, inbox(4, thoughtA)]]).state;
+  assert.equal(viewOf(recent, makeCtx(T0 + 5 * MIN)).elapsedMin, 7, "an ordinary hold is unchanged");
 });
 
 test("boot without saved state starts ready and always writes the outbox", () => {

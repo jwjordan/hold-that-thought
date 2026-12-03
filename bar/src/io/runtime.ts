@@ -55,6 +55,8 @@ export function createRuntime(deps: RuntimeDeps): Runtime {
   let unbind: (() => void) | null = null;
   let wakeTimer: TimerHandle | null = null;
   let bootTimer: TimerHandle | null = null;
+  /** No inbox document has been applied since the app started: the next one gets the boot treatment. */
+  let firstDoc = true;
 
   const rear = createRear();
   const queue = createDrawQueue({ draw: deps.draw, clear: deps.clear, report: deps.report });
@@ -66,7 +68,9 @@ export function createRuntime(deps: RuntimeDeps): Runtime {
     now: deps.now,
     resuming: () => state !== null && state.mode === "resuming",
     onDoc: (doc) => {
-      if (state !== null) dispatch({ type: "inbox", doc });
+      if (state === null) return;
+      dispatch(firstDoc ? { type: "inbox", doc, first: true } : { type: "inbox", doc });
+      firstDoc = false;
     },
     onRound: () => {
       outbox.retry();
@@ -219,6 +223,7 @@ export function createRuntime(deps: RuntimeDeps): Runtime {
     if (stopped) return;
     settings = got ?? DEFAULTS;
     if (got === null) deps.report("settings not loaded in time, using defaults");
+    if (inbox !== null) firstDoc = false;
     dispatch({ type: "boot", saved: readSaved(), inbox });
     // dispatch reported the failure; an app that could not boot stops.
     if (state === null) {

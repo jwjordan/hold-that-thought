@@ -40,10 +40,12 @@ addLetters(0x430, [
   "a", "b", "v", "g", "d", "e", "zh", "z", "i", "y", "k", "l", "m", "n", "o", "p",
   "r", "s", "t", "u", "f", "kh", "ts", "ch", "sh", "shch", "", "y", "", "e", "yu", "ya",
 ], 0x20);
-// Cyrillic io U+0451, Ukrainian ie U+0454, dotted i U+0456, yi U+0457; capitals U+0401, U+0404, U+0406, U+0407.
-addLetters(0x451, ["yo"], 0x50);
-addLetters(0x454, ["ye"], 0x50);
-addLetters(0x456, ["i", "yi"], 0x50);
+// Cyrillic U+0450-U+045F, capitals U+0400-U+040F: Bulgarian ie grave (e), io (yo), Serbian dje (dj), Macedonian
+// gje (g), Ukrainian ie (ye), Macedonian dze (dz), dotted i (i), yi (yi), je (j), lje (lj), nje (nj), Serbian tshe
+// (c), Macedonian kje (k), Bulgarian i grave (i), Belarusian short u (u), dzhe (dz).
+addLetters(0x450, [
+  "e", "yo", "dj", "g", "ye", "dz", "i", "yi", "j", "lj", "nj", "c", "k", "i", "u", "dz",
+], 0x50);
 // Ukrainian ghe with upturn U+0491, capital U+0490.
 addLetters(0x491, ["g"], 1);
 // Greek U+03B1-U+03C9 (alpha ... omega, final sigma at U+03C2 has no capital), capitals U+0391-U+03A9.
@@ -52,21 +54,28 @@ addLetters(0x3b1, [
   "r", "s", "s", "t", "y", "f", "ch", "ps", "o",
 ], 0x20, [0x3c2]);
 
-// A Cyrillic letter followed by combining marks: recomposed after NFKD, so short i, io and yi keep their own letter.
+// A Cyrillic letter followed by combining marks (input that arrives decomposed): recomposed after NFKD, so short i,
+// io, yi and the other letters in the map keep their own letter.
 const CYRILLIC_WITH_MARKS = /[\u0400-\u04ff][\u0300-\u036f]+/g;
 
-/** Folds text to printable ASCII for the bar's bitmap fonts, keeping it readable. */
-export function foldToAscii(input: string): string {
-  // Decompose first (so U+FE58 small em dash becomes U+2014, which the map knows), drop the combining diacritical
-  // marks U+0300-U+036F, then map what is left.
-  const decomposed = input
-    .normalize("NFKD")
-    .replace(CYRILLIC_WITH_MARKS, (m) => m.normalize("NFC"))
-    .replace(/[\u0300-\u036f]/g, "");
-  const mapped = decomposed.replace(/[^\x00-\x7f]/g, (c) => {
+/** Replaces every character the map knows. */
+function mapKnown(text: string): string {
+  return text.replace(/[^\x00-\x7f]/g, (c) => {
     const m = MAP[c];
     return m === undefined ? c : m;
   });
+}
+
+/** Folds text to printable ASCII for the bar's bitmap fonts, keeping it readable. */
+export function foldToAscii(input: string): string {
+  // Map first, for characters whose decomposition is worse than their mapping (U+2033 double prime would become
+  // two primes; Cyrillic short i would lose its breve). Then decompose (so U+FE58 small em dash becomes U+2014),
+  // drop the combining diacritical marks U+0300-U+036F, and map what decomposition produced.
+  const decomposed = mapKnown(input)
+    .normalize("NFKD")
+    .replace(CYRILLIC_WITH_MARKS, (m) => m.normalize("NFC"))
+    .replace(/[\u0300-\u036f]/g, "");
+  const mapped = mapKnown(decomposed);
   // Unicode spaces (NBSP, en/em space, ...) become a space; the rest outside ASCII becomes "?".
   return mapped
     // NBSP (U+00A0), en quad..hair space (U+2000-U+200A), narrow NBSP (U+202F),

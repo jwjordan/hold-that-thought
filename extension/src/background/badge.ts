@@ -20,9 +20,9 @@ export function badgeOf(s: CompanionState): Badge {
   if (s.pending !== null) return { text: "?", color: BADGE_AMBER, title: "Keep or replace?" };
   if (s.notice !== null) return { text: "!", color: BADGE_RED, title: s.notice };
   if (s.thought !== null) {
-    return s.link.status === "ok"
-      ? { text: "1", color: BADGE_AMBER, title: "Holding: on your BUSY Bar" }
-      : { text: "1", color: BADGE_GREY, title: "Holding: waiting for the bar" };
+    if (s.link.status === "ok") return { text: "1", color: BADGE_AMBER, title: "Holding: on your BUSY Bar" };
+    if (s.link.status === "denied") return { text: "1", color: BADGE_GREY, title: "Holding: the bar refused the password" };
+    return { text: "1", color: BADGE_GREY, title: "Holding: waiting for the bar" };
   }
   return { text: "", color: BADGE_AMBER, title: DEFAULT_TITLE };
 }

@@ -73,8 +73,16 @@ function normalize(state: BarState, ctx: Ctx): BarState {
   return s;
 }
 
-function awayOf(held: Held, now: number): number {
-  return now > held.since ? now - held.since : 0;
+/**
+ * The longest time away a hold counts. A bar whose clock was unset when the thought was adopted and set while it
+ * was held would otherwise count decades.
+ */
+export const MAX_AWAY_MS = 24 * 60 * MINUTE_MS;
+
+/** Time away for a held thought, capped at MAX_AWAY_MS. The view, the stats and the wake time all use it. */
+export function awayOf(held: Held, now: number): number {
+  const away = now > held.since ? now - held.since : 0;
+  return away < MAX_AWAY_MS ? away : MAX_AWAY_MS;
 }
 
 /** Adds a restored thought to today's stats and returns its away time. Mutates `s` (a fresh copy). */
@@ -103,8 +111,9 @@ function clearHeld(s: BarState): void {
 }
 
 /**
- * Applies an inbox document. `booting`: the document was read at start, so a restore that happened while the
- * app was closed clears the held thought silently instead of showing and counting it.
+ * Applies an inbox document. `booting`: the first document since the app started (read at boot, or arriving later
+ * when the first read was slow), so a restore that happened while the app was closed clears the held thought
+ * silently instead of showing and counting it.
  */
 function applyInbox(s: BarState, doc: Inbox, ctx: Ctx, f: Flags, booting: boolean): void {
   s.linked = true;
@@ -215,7 +224,7 @@ function applyEvent(s: BarState, event: BarEvent, ctx: Ctx, f: Flags): BarState 
       return s;
     }
     case "inbox": {
-      applyInbox(s, event.doc, ctx, f, false);
+      applyInbox(s, event.doc, ctx, f, event.first === true);
       return s;
     }
     case "tick": {

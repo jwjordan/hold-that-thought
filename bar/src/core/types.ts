@@ -71,7 +71,9 @@ export type BarEvent =
   | { type: "dismiss" }
   | { type: "wheel"; delta: 1 | -1; pageCount: number }
   | { type: "back" }
-  | { type: "inbox"; doc: Inbox }
+  // first: the first valid document since the app started, when boot ran without one (the first read was slow or
+  // found no file). It gets the boot treatment: a restore that happened while the app was closed is not counted.
+  | { type: "inbox"; doc: Inbox; first?: true }
   | { type: "tick" };
 
 export type Effect =

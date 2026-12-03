@@ -51,15 +51,33 @@ export function pageSelectionProbe(): string {
 export const SAVED_PAGE = "Saved page";
 
 /**
- * The tab title, whitespace-normalized, or "" when it is no title: empty, or the page address itself (Chrome uses
- * the address as the title of a page without one), with or without its scheme and trailing slash.
+ * The tab title, whitespace-normalized and capped, or "" when it is no title: empty, or the page address itself.
+ * Chrome uses the address as the title of a page without one, and may show it without its scheme, decoded
+ * (`%20` as a space), with an international domain in Unicode, or longer than any cap. So the rule is structural
+ * and runs on the raw title: it is the address when it starts with a scheme and `://`, or when its first segment
+ * (up to the first `/`, `?`, `#` or whitespace) names the tab's host. A real title that starts with the host and a
+ * space ("example.com - Sign in") is lost too; the popup still shows the original title.
  */
 export function usableTitle(title: string | undefined, url: string): string {
-  const t = normalizeCue(title ?? "");
-  if (t === "") return "";
-  const bare = url.replace(/^[a-z][a-z0-9+.-]*:\/\//i, "");
-  const forms = [url, bare].flatMap((u) => [u, u.replace(/\/+$/, "")]);
-  return forms.includes(t) ? "" : t;
+  const raw = (title ?? "").trim();
+  if (raw === "" || isAddress(raw, url)) return "";
+  return normalizeCue(raw);
+}
+
+function isAddress(title: string, url: string): boolean {
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(title)) return true;
+  const segment = title.split(/[/?#\s]/, 1)[0] ?? "";
+  if (segment === "") return false;
+  let named: URL;
+  let page: URL;
+  try {
+    named = new URL("https://" + segment); // hostname comes back in punycode, as in the tab's URL
+    page = new URL(url);
+  } catch {
+    return false;
+  }
+  const bare = (h: string): string => h.toLowerCase().replace(/^www\./, "");
+  return bare(named.hostname) === bare(page.hostname) || bare(named.host) === bare(page.host);
 }
 
 export interface CaptureInput {

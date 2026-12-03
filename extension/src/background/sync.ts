@@ -105,11 +105,6 @@ export function isDismissal(state: CompanionState, o: Outbox): boolean {
   return state.thought !== null && o.dismissedId === state.thought.thoughtId && state.restoring === null;
 }
 
-/** Nothing held, pending, in flight or waiting to be written. */
-function isIdle(s: CompanionState): boolean {
-  return s.thought === null && s.pending === null && s.restoring === null && !s.inboxDirty;
-}
-
 /**
  * The held thought ended (reopened or dismissed on the bar): a capture waiting for Keep or Replace takes its place,
  * so it is never left without a held thought to be compared with.
@@ -216,26 +211,6 @@ export class SyncEngine {
     return (await this.bar.ping(s.bar)) ? { kind: "app-closed" } : { kind: "unreachable" };
   }
 
-  /**
-   * When nothing is held and the snapshot is clean, reads inbox.json once: a thought still there belongs to a
-   * record this companion has lost (reinstall, cleared storage), so the empty snapshot is marked for writing.
-   * Returns true when it was. An unreachable or refusing bar is not asked again for this.
-   */
-  async clearOrphan(): Promise<boolean> {
-    const s = await this.update(() => null);
-    if (!isIdle(s)) return false;
-    const r = await this.bar.readInbox(s.bar);
-    if (r.kind !== "ok" || parseInbox(r.text)?.thought == null) return false;
-    let marked = false;
-    await this.update((cur) => {
-      if (!isIdle(cur)) return null;
-      marked = true;
-      return bumped(cur, {});
-    });
-    if (marked) this.deps.log("inbox holds a thought this companion does not; clearing it");
-    return marked;
-  }
-
   async setLink(status: LinkStatus, now: number): Promise<void> {
     await this.update((s) => {
       const same = s.link.status === status;
@@ -306,8 +281,10 @@ export class SyncEngine {
         const done: CompanionState = { ...s, restoring: null };
         const result = { thoughtId: rec.thoughtId, requestId, outcome };
         const holdsIt = s.thought?.thoughtId === rec.thoughtId;
-        const ended = outcome === "reopened" && holdsIt ? endHeld(s) : {};
-        if (source === "bar") return bumped(done, { ...ended, lastResult: result, notice: null });
+        const ends = outcome === "reopened" && holdsIt;
+        const ended = ends ? endHeld(s) : {};
+        // The notice goes only when something ended; a bar request answered retry leaves it in place.
+        if (source === "bar") return bumped(done, { ...ended, lastResult: result, notice: ends ? null : s.notice });
         if (outcome === "reopened") return bumped(done, { ...ended, lastResult: result, notice: null });
         return { ...done, notice: "Could not reopen the tab. Try again." };
       });
