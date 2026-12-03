@@ -5,7 +5,7 @@
     /* The device has no DOM; the lib is here for console and the timers. */
     "lib": ["es2020", "dom"],
     /* Asset imports and import.meta.env. */
-    "types": ["vite/client"],
+    "types": ["vite/client", "node"],
     "skipLibCheck": true,
 
     /* Bundler mode */
@@ -28,5 +28,5 @@
     "noFallthroughCasesInSwitch": true
   },
   /* The app, and the platform it builds against. */
-  "include": ["./src", "./shared", "./types"]
+  "include": ["./src", "./shared", "./types", "./test"]
 }
