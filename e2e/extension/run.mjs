@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync, existsSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve, extname } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -44,10 +44,7 @@ await new Promise((ok) => server.listen(0, "127.0.0.1", ok));
 const SITE = `http://localhost:${server.address().port}`;
 
 // ---------- the emulated bar ----------
-async function emu(path, init) {
-  const res = await fetch(BAR + path, init);
-  return res;
-}
+const emu = (path, init) => fetch(BAR + path, init);
 async function barFile(name) {
   const res = await emu(`/api/storage/read?path=${encodeURIComponent(DATA + "/" + name)}`);
   if (!res.ok) return null;

@@ -154,11 +154,6 @@ function frontColour(front) {
   }
   return { lit, colour: amber > lit / 2 ? "amber" : green > lit / 2 ? "green" : "other" };
 }
-const column = (back, x0, x1) => {
-  const out = [];
-  for (let y = 0; y < 80; y++) for (let x = x0; x < x1; x++) out.push(back[y * 160 + x]);
-  return Buffer.from(out);
-};
 /** Lit pixels of the rear in a box. */
 function litIn(back, x0, y0, x1, y1) {
   let n = 0;
@@ -170,6 +165,8 @@ const region = (back, x0, y0, x1, y1) => {
   for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) out.push(back[y * 160 + x]);
   return Buffer.from(out);
 };
+/** The full-height strip of the rear from x0 to x1. */
+const column = (back, x0, x1) => region(back, x0, 0, x1, 80);
 
 // --- Steps --------------------------------------------------------------------------------------------------------
 
@@ -179,7 +176,7 @@ let n = 0;
 let heapPeak = 0;
 const catalog = {};
 
-/** Checks the frames every step shares and saves them. `expect`: front colour, or "same" for an unchanged frame. */
+/** Checks the frames every step shares and saves them. `front`: the expected front colour; `changed: false`: the frame must equal the previous one; `app: false`: skip the app-only checks. */
 async function frames(name, { front: want, changed = true, app = true } = {}) {
   const fr = await grab();
   if (app) {
@@ -411,8 +408,7 @@ async function main() {
   console.log("all steps passed");
 }
 
-
-main().catch(async (err) => {
-  console.log("FAIL" + "  step " + (n || 0) + ": " + (err instanceof Fail ? err.message : String(err?.stack ?? err).split("\n")[0]));
+main().catch((err) => {
+  console.log("FAIL  step " + (n || 0) + ": " + (err instanceof Fail ? err.message : String(err?.stack ?? err).split("\n")[0]));
   process.exit(1);
 });
