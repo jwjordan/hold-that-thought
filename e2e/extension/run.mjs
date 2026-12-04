@@ -13,7 +13,7 @@ const REPO = resolve(HERE, "../..");
 const BAR = process.env.HTT_BAR ?? "http://127.0.0.1:8641";
 const BAR_HOST = new URL(BAR).host;
 const KEY_FILE = process.env.HTT_EXT_KEY_FILE ?? "";
-const SHOTS = process.env.HTT_SHOTS ?? ""; // folder for popup screenshots; none when empty
+const SHOTS = process.env.HTT_SHOTS ?? join(REPO, "docs/screens"); // popup screenshots; none when set to ""
 const APP_ID = "app.jwjordan.hold_that_thought";
 const DATA = `/ext/apps_data/js_apps/${APP_ID}`;
 const SENTENCE = "Check West renewals before revising Q3.";
@@ -246,6 +246,16 @@ async function select(page, id) {
 async function capture(page) {
   const pop = await openPopup(page);
   await pop.click("#capture");
+  return pop;
+}
+/**
+ * A capture while a thought is held. The popup offers Hold this page only when nothing is held, so this is the
+ * shortcut's path: the action invocation gives the activeTab grant, and the popup sends the same request the
+ * command handler sends ({ type: "capture" }); the keyboard shortcut itself cannot be pressed from Playwright.
+ */
+async function captureAsCommand(page) {
+  const pop = await openPopup(page);
+  await pop.evaluate(() => chrome.runtime.sendMessage({ type: "capture" }));
   return pop;
 }
 const heldOnBar = (id, timeout = 5000) => waitFor(async () => (await outbox())?.heldId === id && id !== undefined, timeout);
@@ -518,7 +528,7 @@ await scenario("8 bar app closed, then started", async () => {
 await scenario("9 second capture: Keep and Replace", async () => {
   const p = await newPage("/page.html?s=9");
   await select(p, "alt");
-  let pop = await capture(p);
+  let pop = await captureAsCommand(p);
   await pop.waitForSelector("#choice:not([hidden])");
   await shot(pop, "choice");
   await pop.click("#keep");
@@ -527,7 +537,7 @@ await scenario("9 second capture: Keep and Replace", async () => {
   const keptCue = await pop.textContent("#cue");
   await closePopups();
   await select(p, "alt");
-  pop = await capture(p);
+  pop = await captureAsCommand(p);
   await pop.waitForSelector("#choice:not([hidden])");
   await pop.click("#replace");
   await pop.waitForSelector("#held:not([hidden])");
@@ -577,8 +587,7 @@ await scenario("11 capture on chrome://version", async () => {
   const before = (await inbox()).text;
   const c = await ctx.newPage();
   await c.goto("chrome://version");
-  pop = await openPopup(c);
-  await pop.click("#capture");
+  pop = await captureAsCommand(c);
   const notice = await waitFor(async () => (await pop.textContent("#notices")) || null, 3000);
   const after = await state();
   await closePopups();
