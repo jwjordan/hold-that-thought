@@ -148,6 +148,7 @@ export function createRear() {
       height: 1,
       fill: "solid",
       fill_colors: [DIVIDER_COLOR],
+      border_width: 0, // the border defaults to 1 px of white, which covers a 1 px rule
     });
     out.push(text(ID.footer, "back", copy.footer, FOOTER_FONT, GREY, REAR_MARGIN_X, FOOTER_ROW));
     return out;

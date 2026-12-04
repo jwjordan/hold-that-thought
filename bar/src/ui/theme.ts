@@ -52,7 +52,7 @@ export const FOOTER_ROW = 69;
 
 export const WHITE = "#FFFFFFFF";
 export const GREY = "#9A9A9AFF";
-export const DIVIDER_COLOR = "#5A5A5AFF";
+export const DIVIDER_COLOR = GREY;
 
 /** Drawn under this priority; 50 is the platform default. */
 export const PRIORITY = 50;

@@ -3,7 +3,7 @@
   "id": "app.jwjordan.hold_that_thought",
   "name": "Hold That Thought",
   "version": "1.0.0",
-  "api_version": "27.14.0",
+  "api_version": "27.15.0",
   "description": "Save your place when someone interrupts",
   "author": "James Jordan"
 }

@@ -172,6 +172,7 @@ test("rear: nothing reaches the firmware's status column, with a gap", () => {
   }
   const divider = rearOf(view({})).find((e) => e.id === ID.divider)!;
   assert.ok(divider.type === "rectangle" && divider.x === REAR_MARGIN_X && divider.width === REAR_TEXT_W);
+  assert.ok(divider.type === "rectangle" && divider.border_width === 0);
 });
 
 test("rear: the longest headers fit beside the page marker", () => {

@@ -8,13 +8,15 @@
 // One line per step; on the first failed check it prints the reason and exits 1. With --shots, a front and a rear PNG
 // per step at true size (72x16 RGB, 160x80 greyscale). With --catalog, the four catalog pairs are also written to
 // <root>/bar/screenshots/ (true size) and <root>/docs/screens/ (front 8x, rear 4x).
-// On firmware without app file storage (API before 27.15.0, firmware 1.3.1) the app cannot read inbox.json or write
-// outbox.json: the steps that need them are printed as skipped and the script exits 3. The app is left stopped at the end.
-import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+// If the firmware's API is older than the manifest's api_version it prints one line and exits 2.
+// The app is left stopped at the end.
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { deflateSync } from "node:zlib";
 
-const APP = "app.jwjordan.hold_that_thought";
+const MANIFEST = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "bar", "src", "appmeta", "manifest.json"), "utf8"));
+const APP = MANIFEST.id;
 const DIR = "/ext/apps_data/js_apps/" + APP + "/";
 const CUE = "Check West renewals before revising Q3.";
 const LONG_CUE = (() => {
@@ -208,18 +210,15 @@ async function heap() {
   return s;
 }
 
-/** Firmware before API 27.15.0 (1.3.1) gives apps no /ext/data storage: the app cannot read the inbox or write the outbox. */
-let STORAGE = true;
-let skipped = 0;
-const STORAGE_API = [27, 15, 0];
+/** True when version `a` ("x.y.z") is older than `b`. */
+function older(a, b) {
+  const [x, y] = [a, b].map((v) => String(v).split(".").map(Number));
+  for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] < y[i];
+  return false;
+}
 
-async function step(name, fn, needsStorage = false) {
+async function step(name, fn) {
   n += 1;
-  if (needsStorage && !STORAGE) {
-    skipped += 1;
-    console.log("skip" + String(n).padStart(3) + " " + name + "  (needs app storage, API 27.15.0 or later)");
-    return;
-  }
   const note = await fn();
   await heap().catch(() => {});
   console.log("ok  " + String(n).padStart(2) + " " + name + (note ? "  (" + note + ")" : ""));
@@ -232,9 +231,10 @@ async function main() {
   if (SHOTS) mkdirSync(SHOTS, { recursive: true });
   const st = await emuState();
   console.log("emulator " + BASE + "  firmware " + st.firmware?.name + " (" + st.firmware?.commit + ")  API " + st.api_version);
-  const api = String(st.api_version).split(".").map(Number);
-  STORAGE = api[0] !== STORAGE_API[0] ? api[0] > STORAGE_API[0] : api[1] !== STORAGE_API[1] ? api[1] > STORAGE_API[1] : api[2] >= STORAGE_API[2];
-  if (!STORAGE) console.log("this firmware gives apps no file storage: the steps that need inbox.json and outbox.json are skipped");
+  if (older(st.api_version, MANIFEST.api_version)) {
+    console.log("FAIL  firmware API " + st.api_version + " is older than the app's api_version " + MANIFEST.api_version);
+    process.exit(2);
+  }
   if (await isRunning()) {
     await http("POST", "/api/apps/quit");
     await until(isRunning, (r) => !r, 5000, "app stopped before the run");
@@ -242,22 +242,14 @@ async function main() {
   // The status column as the firmware draws it with no app running.
   await sleep(500);
   statusColumn = column((await grab()).back, STATUS_X, 160);
-  if (STORAGE) {
-    const before = await outbox();
-    const old = await readJson("inbox.json");
-    seq = Math.max(before?.seenSeq ?? 0, old?.seq ?? 0, before?.seq ?? 0);
-    await inbox(null);
-  }
+  const before = await outbox();
+  const old = await readJson("inbox.json");
+  seq = Math.max(before?.seenSeq ?? 0, old?.seq ?? 0, before?.seq ?? 0);
+  await inbox(null);
 
   await step("ready", async () => {
     await launch();
     let note;
-    if (!STORAGE) {
-      await until(isRunning, (r) => r, 5000, "app running");
-      await sleep(2500); // the boot waits 1.5 s for the files before it draws without them
-      await frames("ready", { front: "green" });
-      return "outbox not checked";
-    }
     let { value } = await until(outbox, (o) => o?.open === true && o.seenSeq === seq, 5000, "outbox open:true with seenSeq " + seq);
     if (value.heldId !== null && value.resume === null) {
       // A standalone hold left by an earlier, interrupted run: end it so the run starts from Ready.
@@ -283,10 +275,8 @@ async function main() {
 
   await step("standalone hold", async () => {
     await press("start");
-    if (STORAGE) {
-      const { value } = await until(outbox, (o) => typeof o?.heldId === "string", 3000, "heldId set");
-      check(value.resume === null, "standalone hold wrote a resume request: " + JSON.stringify(value));
-    }
+    const { value } = await until(outbox, (o) => typeof o?.heldId === "string", 3000, "heldId set");
+    check(value.resume === null, "standalone hold wrote a resume request: " + JSON.stringify(value));
     await sleep(600);
     await frames("held-standalone", { front: "amber" });
   });
@@ -296,10 +286,8 @@ async function main() {
     await sleep(300);
     prev = await grab();
     await press("start");
-    if (STORAGE) {
-      const { value } = await until(outbox, (o) => o?.heldId === null, 3000, "heldId cleared");
-      check(value.resume === null, "standalone return wrote a resume request");
-    }
+    const { value } = await until(outbox, (o) => o?.heldId === null, 3000, "heldId cleared");
+    check(value.resume === null, "standalone return wrote a resume request");
     await sleep(600);
     await frames("welcome", { front: "green" });
   });
@@ -317,7 +305,7 @@ async function main() {
     await sleep(300);
     catalog[1] = await frames("held-linked", { front: "amber" });
     return "adopted in " + ms + " ms";
-  }, true);
+  });
 
   let requestId;
   let resumeSeenAt = 0;
@@ -327,7 +315,7 @@ async function main() {
     requestId = value.resume.requestId;
     resumeSeenAt = Date.now();
     await frames("resuming", { front: "amber" });
-  }, true);
+  });
 
   await step("no answer gives retry", async () => {
     await until(outbox, (o) => o?.resume === null, 9000, "resume back to null");
@@ -335,7 +323,7 @@ async function main() {
     check((await outbox())?.heldId === linkedId, "thought no longer held after retry");
     await frames("retry", { front: "amber" });
     return "resume cleared " + ms + " ms after it was seen";
-  }, true);
+  });
 
   await step("Start again, reopened answer clears it", async () => {
     await press("start");
@@ -346,7 +334,7 @@ async function main() {
     const ms = Date.now() - t0;
     catalog[4] = await frames("reopened", { front: "green" });
     return "cleared " + ms + " ms after the answer";
-  }, true);
+  });
 
   const longId = "e2e-long-" + Date.now().toString(36);
   await step("240-character cue pages with the wheel", async () => {
@@ -363,23 +351,21 @@ async function main() {
     check(litIn(p1.back, 100, 0, REAR_APP_END, 10) > 0, "no page marker");
     check(!marker(p1).equals(marker(p2)), "page marker did not change");
     return LONG_CUE.length + " characters";
-  }, true);
+  });
 
   await step("long press dismisses", async () => {
     await press("ok", true);
     await until(outbox, (o) => o?.dismissedId === longId && o.heldId === null, 3000, "dismissedId " + longId);
     await sleep(300);
     await frames("dismissed", { front: "green" });
-  }, true);
+  });
 
   const keptId = "e2e-kept-" + Date.now().toString(36);
-  await step(STORAGE ? "Back writes open:false and the app stops" : "Back stops the app", async () => {
-    if (STORAGE) {
-      await inbox({ id: keptId, capturedAt: (await barNow()) - 2 * 60_000, cue: "Reply to Sam about the Q3 numbers." });
-      await until(outbox, (o) => o?.heldId === keptId, 5000, "heldId " + keptId);
-    }
+  await step("Back writes open:false and the app stops", async () => {
+    await inbox({ id: keptId, capturedAt: (await barNow()) - 2 * 60_000, cue: "Reply to Sam about the Q3 numbers." });
+    await until(outbox, (o) => o?.heldId === keptId, 5000, "heldId " + keptId);
     await press("back");
-    if (STORAGE) await until(outbox, (o) => o?.open === false, 3000, "open:false");
+    await until(outbox, (o) => o?.open === false, 3000, "open:false");
     await until(isRunning, (r) => !r, 5000, "app stopped");
     await sleep(500);
     await frames("closed", { app: false });
@@ -390,7 +376,7 @@ async function main() {
     await until(outbox, (o) => o?.open === true && o.heldId === keptId, 5000, "open:true holding " + keptId);
     await sleep(500);
     await frames("restarted", { front: "amber" });
-  }, true);
+  });
 
   await step("half-written inbox changes nothing", async () => {
     const o0 = await outbox();
@@ -401,13 +387,11 @@ async function main() {
     const o1 = await outbox();
     check(JSON.stringify(o1) === JSON.stringify(o0), "outbox changed: " + JSON.stringify(o1));
     await frames("half-written", { front: "amber", changed: false });
-  }, true);
+  });
 
   // Leave the bar as found: the thought cleared, the app stopped.
-  if (STORAGE) {
-    await inbox(null);
-    await until(outbox, (o) => o?.heldId === null && o.seenSeq === seq, 5000, "cleanup: thought cleared");
-  }
+  await inbox(null);
+  await until(outbox, (o) => o?.heldId === null && o.seenSeq === seq, 5000, "cleanup: thought cleared");
   if (await isRunning()) {
     await press("back");
     await until(isRunning, (r) => !r, 5000, "cleanup: app stopped");
@@ -423,10 +407,6 @@ async function main() {
       }
     }
     console.log("catalog written under " + CATALOG);
-  }
-  if (skipped > 0) {
-    console.log(n - skipped + " steps passed, " + skipped + " skipped");
-    process.exit(3);
   }
   console.log("all steps passed");
 }

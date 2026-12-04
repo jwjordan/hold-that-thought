@@ -2,7 +2,7 @@ Someone asks "got a second?" in the middle of your work. Hold That Thought keeps
 
 **On the bar alone.** Turn the wheel to pick what you are working on from a list of four activities. When someone interrupts you, press Start. The front shows IN CHAT in amber, so the room knows. The rear shows "Back to: Deep work" (or the activity you picked) and how long you have been away. When you are back, press Start again: the rear shows WELCOME BACK and the time away for three seconds, and adds the interruption to today's count.
 
-The front shows only the label, never your cue. When nothing is held it shows FOCUS in green.
+The front shows only the label, never your cue. When nothing is held it shows FOCUS in green. Needs BUSY Bar firmware 1.4.1 or later.
 
 ## Controls
 

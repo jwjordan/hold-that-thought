@@ -37,6 +37,8 @@ The bar shows Retry when Chrome has not answered within six seconds, or when it 
 
 ## Install the bar app
 
+The app needs BUSY Bar firmware 1.4.1 or later (API 27.15.0); older firmware refuses to install it.
+
 From the BUSY Bar Apps Catalog, or from source with the bar connected over USB:
 
 ```sh
@@ -153,7 +155,7 @@ In `extension/`, `npm run zip` builds and writes the release zip. From the repos
 
 ## Status
 
-As of December 2026: the unit and contract tests pass on Node 24. The bar app has run on the BUSY Bar Emulator, driven by [`e2e/bar-emulator.mjs`](e2e/bar-emulator.mjs), on firmware 1.5.1 and 1.3.1. On 1.5.1 every step passed. On 1.3.1 only the steps without the companion's files ran and passed, because that firmware gives apps no file storage; [docs/emulator-run.md](docs/emulator-run.md) has the details. The app has not been run on a physical BUSY Bar. The companion has not yet been run in a browser.
+As of December 2026: the unit and contract tests pass on Node 24. The bar app has run on the BUSY Bar Emulator, driven by [`e2e/bar-emulator.mjs`](e2e/bar-emulator.mjs), on firmware 1.5.1 and 1.4.1, and every step passed on both. Firmware 1.3.1 refuses to install the app; [docs/emulator-run.md](docs/emulator-run.md) has the details. The app has not been run on a physical BUSY Bar. The companion has not yet been run in a browser.
 
 ## License
 
