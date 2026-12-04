@@ -4,7 +4,12 @@ Loads the real extension (built from `extension/` into a temporary folder) into 
 Needs Node 24, `npm ci` here (`PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1` if the build is cached, else `npx playwright install chromium`),
 `npm ci` in `extension/` and `bar/` (for `busy-cli`), and the emulator with the app installed and running.
 Run: `HTT_EXT_KEY_FILE=<key.b64> node e2e/extension/run.mjs`. `HTT_BAR` is the emulator (default `http://127.0.0.1:8641`).
-The key gives the test copy the extension id the emulator was started to allow as an `Origin`; a real bar needs none.
-The test copy's manifest also gets `http://127.0.0.1/*` in `host_permissions`; nothing else changes.
-Popup screenshots go to `docs/screens/` (`HTT_SHOTS` overrides; `""` skips). Fixture pages are served on `localhost`.
+The key gives the test copy the extension id the emulator was started to allow as an `Origin`. Without it the script asks
+the bar with a made-up extension `Origin` and stops at once with one line if the bar refuses it; a bar that accepts any
+origin needs no key. The test copy's manifest also gets a host permission for `HTT_BAR`'s scheme and host (any port).
+Screenshots: none by default. `HTT_SHOTS=<folder>` writes the popup screenshots there; to refresh the README's
+screenshots deliberately, run with `HTT_SHOTS=docs/screens` from the repository root and review the diff.
+`HTT_FACTS=<file>` writes the observed facts as JSON. Fixture pages are served on `localhost`.
+Each scenario asserts what its line in `docs/extension-run.md` says, and fails on a worker or popup error.
+Requests have a 5 s timeout and `busy-cli` and the build a 30 s one; the temporary folder is removed on every exit.
 It stops and starts the bar app (scenario 8) and writes the bar's `inbox.json`; it exits non-zero when a scenario fails.

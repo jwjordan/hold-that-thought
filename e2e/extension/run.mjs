@@ -10,23 +10,49 @@ import { fileURLToPath } from "node:url";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO = resolve(HERE, "../..");
-const BAR = process.env.HTT_BAR ?? "http://127.0.0.1:8641";
+const BAR = new URL(process.env.HTT_BAR ?? "http://127.0.0.1:8641").origin;
 const BAR_HOST = new URL(BAR).host;
 const KEY_FILE = process.env.HTT_EXT_KEY_FILE ?? "";
-const SHOTS = process.env.HTT_SHOTS ?? join(REPO, "docs/screens"); // popup screenshots; none when set to ""
+const SHOTS = process.env.HTT_SHOTS || null; // popup screenshots go there; none when unset
 const APP_ID = "app.jwjordan.hold_that_thought";
 const DATA = `/ext/apps_data/js_apps/${APP_ID}`;
 const SENTENCE = "Check West renewals before revising Q3.";
+// The bar's transliteration of the fixture's Cyrillic sentence (page.html #ru).
+const RU_ON_BAR = "Proverit prodleniya na Zapade do peresmotra tretego kvartala.";
+const FETCH_MS = 5000;
+const EXEC_MS = 30_000;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// Without the key the test copy gets a random id; an emulator that allows only one extension origin refuses it.
+if (KEY_FILE === "") {
+  const probe = `${BAR}/api/storage/read?path=${encodeURIComponent(DATA + "/outbox.json")}`;
+  let plain, foreign;
+  try {
+    plain = (await fetch(probe, { signal: AbortSignal.timeout(FETCH_MS) })).status;
+    foreign = (await fetch(probe, { headers: { Origin: "chrome-extension://" + "a".repeat(32) }, signal: AbortSignal.timeout(FETCH_MS) })).status;
+  } catch (e) {
+    console.log(`FAIL  the bar at ${BAR} did not answer (${e?.message ?? e})`);
+    process.exit(1);
+  }
+  if (foreign !== plain) {
+    console.log(
+      `FAIL  HTT_EXT_KEY_FILE is not set: it names the extension key (base64) that gives the test copy the id the emulator at ${BAR} allows as an Origin; this emulator refuses other extension origins (HTTP ${foreign})`,
+    );
+    process.exit(1);
+  }
+}
+
 const work = mkdtempSync(join(process.env.HTT_TMP ?? tmpdir(), "htt-e2e-"));
+process.on("exit", () => rmSync(work, { recursive: true, force: true }));
+for (const sig of ["SIGINT", "SIGTERM"]) process.on(sig, () => process.exit(130));
 
 // ---------- the extension under test: built into a temporary folder, manifest adjusted for the test only ----------
 const ext = join(work, "ext");
-execFileSync(process.execPath, [join(REPO, "extension/scripts/build.ts"), ext], { stdio: "ignore" });
+execFileSync(process.execPath, [join(REPO, "extension/scripts/build.ts"), ext], { stdio: "ignore", timeout: EXEC_MS });
 const manifest = JSON.parse(readFileSync(join(ext, "manifest.json"), "utf8"));
 if (KEY_FILE !== "") manifest.key = readFileSync(KEY_FILE, "utf8").trim();
-manifest.host_permissions.push("http://127.0.0.1/*");
+manifest.host_permissions.push(`${new URL(BAR).protocol}//${new URL(BAR).hostname}/*`);
 writeFileSync(join(ext, "manifest.json"), JSON.stringify(manifest, null, 2));
 
 // ---------- fixture site on http://localhost:<port> (no host permission: capture needs the activeTab grant) ----------
@@ -44,7 +70,7 @@ await new Promise((ok) => server.listen(0, "127.0.0.1", ok));
 const SITE = `http://localhost:${server.address().port}`;
 
 // ---------- the emulated bar ----------
-const emu = (path, init) => fetch(BAR + path, init);
+const emu = (path, init) => fetch(BAR + path, { ...init, signal: AbortSignal.timeout(FETCH_MS) });
 async function barFile(name) {
   const res = await emu(`/api/storage/read?path=${encodeURIComponent(DATA + "/" + name)}`);
   if (!res.ok) return null;
@@ -60,7 +86,7 @@ const inbox = async () => (await barFile("inbox.json")) ?? { text: "", doc: null
 const press = (key, long = false) => emu(`/_emu/press?key=${key}${long ? "&long=1" : ""}`, { method: "POST" });
 const running = async () => (await (await emu("/_emu/state")).json()).running?.id ?? null;
 const busyCli = (...args) =>
-  execFileSync(join(REPO, "bar/node_modules/.bin/busy-cli"), ["app", ...args, "--addr", BAR_HOST], { cwd: join(REPO, "bar"), stdio: "pipe" });
+  execFileSync(join(REPO, "bar/node_modules/.bin/busy-cli"), ["app", ...args, "--addr", BAR_HOST], { cwd: join(REPO, "bar"), stdio: "pipe", timeout: EXEC_MS });
 const appStop = () => busyCli("stop");
 const appRun = () => busyCli("run", APP_ID);
 
@@ -90,6 +116,8 @@ function hookWorker(w) {
   w.on("console", (m) => {
     if (m.type() === "error") errors.push("worker: " + m.text());
   });
+  // A worker that starts again is a new worker: wrap its fetch and catch its errors too.
+  if (extId !== undefined) instrument(w).catch(() => {});
 }
 
 async function launch() {
@@ -103,8 +131,8 @@ async function launch() {
       `--load-extension=${ext}`,
     ],
   });
-  ctx.on("request", (r) => countHost(hosts, r.url()));
   ctx.on("serviceworker", hookWorker);
+  ctx.on("request", (r) => countHost(hosts, r.url()));
   const [first] = ctx.serviceWorkers();
   const sw = first ?? (await ctx.waitForEvent("serviceworker", { timeout: 10_000 }));
   if (first) hookWorker(first);
@@ -124,13 +152,19 @@ async function worker() {
   throw new Error("no service worker");
 }
 
-/** Records the hosts the service worker fetches (the extension's fetch looks up the global at each call). */
-async function instrument() {
-  const w = await worker();
+/**
+ * Records the hosts the service worker fetches (the extension's fetch looks up the global at each call), and its
+ * uncaught exceptions and unhandled rejections (from this moment on).
+ */
+async function instrument(w) {
+  w ??= await worker();
   await w.evaluate(() => {
     if (self.__httWrapped) return;
     self.__httWrapped = true;
     self.__httHosts = [];
+    self.__httErrors = [];
+    self.addEventListener("error", (e) => self.__httErrors.push("uncaught: " + (e.message ?? String(e))));
+    self.addEventListener("unhandledrejection", (e) => self.__httErrors.push("unhandled rejection: " + String(e.reason?.message ?? e.reason)));
     const original = self.fetch.bind(self);
     self.fetch = (url, init) => {
       try {
@@ -142,12 +176,15 @@ async function instrument() {
 }
 async function drainWorkerHosts() {
   const w = await worker();
-  const list = await w.evaluate(() => {
-    const l = self.__httHosts ?? [];
+  await instrument(w); // a worker that started again since the last call
+  const { list, errs } = await w.evaluate(() => {
+    const l = { list: self.__httHosts ?? [], errs: self.__httErrors ?? [] };
     self.__httHosts = [];
+    self.__httErrors = [];
     return l;
   });
   for (const h of list) swHosts.set(h, (swHosts.get(h) ?? 0) + 1);
+  for (const e of errs) errors.push("worker: " + e);
 }
 
 const sw = async (fn, arg) => (await worker()).evaluate(fn, arg);
@@ -217,7 +254,7 @@ const visible = async (pop) => pop.evaluate(() => document.querySelector("main >
 const mainText = (pop) => pop.locator("main").innerText();
 
 async function shot(pop, name) {
-  if (SHOTS === "") return;
+  if (SHOTS === null) return;
   mkdirSync(SHOTS, { recursive: true });
   await pop.emulateMedia({ colorScheme: "light" });
   await sleep(100);
@@ -287,6 +324,7 @@ async function scenario(name, fn) {
     detail = "threw: " + (e?.message ?? String(e)).split("\n")[0];
   }
   await sleep(200);
+  await drainWorkerHosts().catch((e) => errors.push("worker: not reachable (" + (e?.message ?? e) + ")"));
   if (errors.length > 0) {
     ok = false;
     detail += (detail ? "; " : "") + "console errors: " + errors.join(" | ");
@@ -313,7 +351,7 @@ await scenario("1 fresh profile", async () => {
   await shot(pop, "ready");
   await closePopups();
   const detail = `commands.getAll: ${JSON.stringify(commands.map((c) => ({ name: c.name, shortcut: c.shortcut })))}; popup: ${view}`;
-  return { ok: view === "ready" && /Ready/i.test(text) && ours !== undefined, detail };
+  return { ok: view === "ready" && /Ready/i.test(text) && typeof ours?.shortcut === "string" && ours.shortcut !== "", detail };
 });
 
 await scenario("2 bar connection", async () => {
@@ -463,11 +501,16 @@ await scenario("6b navigated source tab", async () => {
   if (np) await np.waitForLoadState().catch(() => {});
   const done = await waitFor(async () => (await outbox())?.heldId === null, 8000);
   const sourceUrl = p.url();
-  const result = np ? `a new tab opened at ${np.url()}` : "no new tab (the source tab was focused)";
-  facts.navigated = { readable, result, sourceUrl };
+  const sourceActive = await sw(async (id) => (await chrome.tabs.get(id)).active, s.thought.tabId);
+  const newUrl = np?.url() ?? null;
+  const result = np ? `a new tab opened at ${newUrl}` : "no new tab (the source tab was focused)";
+  facts.navigated = { readable, result, sourceUrl, sourceActive };
   if (np) await np.close();
   await p.close();
-  return { ok: done !== null && sourceUrl === SITE + "/other.html?s=6b", detail: `${result}; tab.url read by the worker after the navigation: ${readable}; source tab still at ${sourceUrl}` };
+  return {
+    ok: done !== null && newUrl === SITE + "/page.html?s=6b" && sourceUrl === SITE + "/other.html?s=6b" && sourceActive === false,
+    detail: `${result}; tab.url read by the worker after the navigation: ${readable}; source tab still at ${sourceUrl}, active: ${sourceActive}`,
+  };
 });
 
 await scenario("7 Start twice within a second", async () => {
@@ -616,6 +659,11 @@ await scenario("12 browser restart with a thought held", async () => {
 });
 
 await scenario("13 Enter in the address field", async () => {
+  const OTHER = (() => {
+    const u = new URL(BAR);
+    u.port = u.port === "8649" ? "8648" : "8649";
+    return u.origin;
+  })();
   const order = [];
   const hookOrder = (pop) =>
     pop.evaluate(() => {
@@ -628,7 +676,7 @@ await scenario("13 Enter in the address field", async () => {
   await pop.click("summary");
   await hookOrder(pop);
   await pop.fill("#password", "e2e-pw");
-  await pop.fill("#address", "127.0.0.1:8641");
+  await pop.fill("#address", BAR_HOST);
   await pop.press("#address", "Enter");
   await waitFor(async () => (await pop.textContent("#bar-message")) === "Saved.", 3000);
   order.push(await pop.evaluate(() => window.__order.join(",")));
@@ -638,7 +686,7 @@ await scenario("13 Enter in the address field", async () => {
   pop = await openPopup(base);
   await pop.click("summary");
   await hookOrder(pop);
-  await pop.fill("#address", "http://127.0.0.1:8649");
+  await pop.fill("#address", OTHER);
   await pop.press("#address", "Enter");
   await waitFor(async () => (await pop.textContent("#bar-message")) === "Saved.", 3000);
   order.push(await pop.evaluate(() => window.__order.join(",")));
@@ -651,8 +699,10 @@ await scenario("13 Enter in the address field", async () => {
   await closePopups();
   const r = (await state()).bar;
   facts.enter = { order, a, b };
+  const ev = order[1].split(",");
+  const changeFirst = ev.includes("change:address") && ev.includes("submit") && ev.indexOf("change:address") < ev.indexOf("submit");
   return {
-    ok: r.address === BAR && r.password === "",
+    ok: a.address === BAR && a.password === "e2e-pw" && b.address === OTHER && b.password === "" && changeFirst && r.address === BAR && r.password === "",
     detail: `a) events ${order[0]}, saved ${JSON.stringify(a)}; b) events ${order[1]}, saved ${JSON.stringify(b)}`,
   };
 });
@@ -666,13 +716,16 @@ await scenario("14 Cyrillic and Chinese selections", async () => {
     await pop.waitForSelector("#held:not([hidden])");
     const t = (await state()).thought;
     await heldOnBar(t.thoughtId);
-    got[id] = { popup: t.cue, bar: (await inbox()).doc?.thought?.cue };
+    got[id] = { popup: t.cue, bar: (await inbox()).doc?.thought?.cue, text: (await p.locator("#" + id).innerText()).trim(), title: await p.title() };
     await closePopups();
     await reset(p);
     await p.close();
   }
   facts.scripts = got;
-  return { ok: got.ru.bar !== undefined && got.zh.bar !== undefined, detail: `ru: popup "${got.ru.popup}" bar "${got.ru.bar}"; zh: popup "${got.zh.popup}" bar "${got.zh.bar}"` };
+  return {
+    ok: got.ru.popup === got.ru.text && got.ru.bar === RU_ON_BAR && got.zh.popup === got.zh.text && got.zh.bar === got.zh.title,
+    detail: `ru: popup "${got.ru.popup}" bar "${got.ru.bar}"; zh: popup "${got.zh.popup}" bar "${got.zh.bar}" (page title "${got.zh.title}")`,
+  };
 });
 
 await scenario("15 hosts contacted", async () => {
@@ -696,7 +749,6 @@ if ((await running().catch(() => null)) === null) {
     appRun();
   } catch {}
 }
-rmSync(work, { recursive: true, force: true });
 const failed = results.filter((r) => !r.ok).length;
 console.log(`${results.length - failed} passed, ${failed} failed`);
 process.exit(failed === 0 ? 0 : 1);

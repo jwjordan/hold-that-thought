@@ -4,8 +4,11 @@
 - Browser: Playwright's Chromium (Chrome for Testing) 156.0.8078.4, build `chromium-1248`, new headless mode
   (`channel: "chromium"`). Playwright 1.64.1. Node 24.
 - Bar: the bar app on the BUSY Bar Emulator at `http://127.0.0.1:8641`, firmware 1.5.1.
-- Extension: built from `extension/` into a temporary folder. In that copy only, the manifest got a `key` (so the id
-  is the one the emulator allows as an `Origin`) and `http://127.0.0.1/*` in `host_permissions`.
+- Extension: built from `extension/` into a temporary folder, removed on every exit. In that copy only, the manifest
+  got a `key` from `HTT_EXT_KEY_FILE` (so the id is the one the emulator allows as an `Origin`) and a host permission
+  for the scheme and host of `HTT_BAR` (any port), here `http://127.0.0.1/*`. Without `HTT_EXT_KEY_FILE` the script
+  first asks the bar with a made-up extension `Origin`; if the bar refuses it (this emulator answers 403), the script
+  stops at once with one line saying what the key is for.
 - Fixture pages: `e2e/extension/fixtures/`, served on `http://localhost:<port>`. The extension has no host
   permission there, so it can read a fixture tab only through the `activeTab` grant.
 - Script: `e2e/extension/run.mjs` (see `e2e/extension/README.md`).
@@ -29,24 +32,32 @@
 
 | # | Scenario | Result | Measured |
 |---|---|---|---|
-| 1 | Fresh profile: worker starts without errors, shortcut reported, popup Ready | pass | |
-| 2 | Save `http://127.0.0.1:8641`; Test connection says connected | pass | |
-| 3 | Capture a selection; bar holds it; inbox has the cue and no address | pass | capture to bar: 1682 ms (earlier runs 607 and 782 ms) |
-| 4 | Start on the bar: original tab active, window focused, no new tab, outbox `heldId: null`, popup Ready, no badge | pass | Start to tab active: 817 ms (earlier runs 555 and 991 ms) |
+| 1 | Fresh profile: no worker error seen, `hold-that-thought` reported with a non-empty shortcut, popup Ready | pass | |
+| 2 | Save `HTT_BAR`; Test connection says connected | pass | |
+| 3 | Capture a selection; bar holds it; inbox has the cue and no address | pass | capture to bar: 749 ms |
+| 4 | Start on the bar: original tab active, window focused, no new tab, outbox `heldId: null`, popup Ready, no badge | pass | Start to tab active: 769 ms |
 | 5 | No selection: cue is the title; page without `<title>`: cue `Saved page`, no address in inbox | pass | |
 | 6a | Source tab closed, Start: saved address opens in a new tab; no other tab navigated | pass | |
-| 6b | Source tab navigated to another fixture page, Start | pass (fact below) | |
+| 6b | Source tab navigated to another fixture page, Start: a new tab opens at the saved address; the navigated tab is not active and still on the other page | pass | |
 | 7 | Start pressed twice within a second (source tab closed, so each restore would open a tab) | pass: 1 tab | |
-| 8 | Bar app stopped, capture: popup says to open the app, badge grey; app started: cue on the bar without a second capture | pass | app start to bar holding the cue: 323 ms |
+| 8 | Bar app stopped, capture: popup says to open the app, badge grey; app started: cue on the bar without a second capture | pass | app start to bar holding the cue: 318 ms |
 | 9 | Second capture while holding: Keep, then Replace; bar shows the new cue | pass | |
-| 10 | Forget clears the bar; a long press on the bar clears the popup's thought | pass | Forget to bar clear: 314 ms; long press to popup clear: 528 ms |
+| 10 | Forget clears the bar; a long press on the bar clears the popup's thought | pass | Forget to bar clear: 368 ms; long press to popup clear: 479 ms |
 | 11 | Capture on `chrome://version`: refused with the notice, held thought untouched | pass | |
 | 12 | Browser closed with a thought held, same profile reopened, Start: saved address opens; bar result `reopened` | pass | |
-| 13 | Enter in the address field after typing a password | pass (fact below) | |
-| 14 | Cyrillic and Chinese selections | pass (fact below) | |
-| 15 | Hosts contacted | pass | |
+| 13 | Enter in the address field: (a) a typed password is saved with the same bar's address; (b) with the password untouched and the address changed to another origin, the saved password is empty and `change` came before `submit` | pass (fact below) | |
+| 14 | Cyrillic selection: bar cue equals the expected transliteration; Chinese selection: bar cue equals the page title, popup keeps the Chinese text | pass (fact below) | |
+| 15 | Hosts contacted (the worker's `fetch` is wrapped again whenever a new worker appears) | pass | |
 
-No console error came from the service worker or the popup in any scenario.
+Every scenario fails when an error was seen: a `console.error` from the service worker or the popup, an uncaught
+exception or unhandled rejection in the worker (listeners added when the script instruments it), or an uncaught
+exception in the popup (`pageerror`). None was seen in this run. What the run cannot observe:
+
+- The worker's first moments. Playwright returns the browser context only after Chromium has started, so the
+  listeners are attached after the worker may already have run its start-up code; errors from before that are not
+  seen, and Chromium gives the script no way to read them afterwards.
+- The popup's first moments. The popup is reached through a second CDP connection made after it opened, so its
+  `console` and `pageerror` hooks are attached after its script has run once.
 
 ## Open questions, answered by observation
 
@@ -96,5 +107,6 @@ None in the companion. No change was made under `extension/`. Three findings are
 ## Screenshots
 
 `docs/screens/popup-{ready,held,choice,waiting,connection}.png` and `-dark` versions, taken from the real popup page
-at its natural width (340 px). `popup-waiting` is the held thought while the bar app is closed (scenario 8). Nothing
+at its natural width (340 px). The script writes screenshots only when `HTT_SHOTS` names a folder; this run wrote them
+to a scratch folder and left `docs/screens/` unchanged. `popup-waiting` is the held thought while the bar app is closed (scenario 8). Nothing
 is cut, overflowing, misaligned or unreadable in any of them, light or dark.

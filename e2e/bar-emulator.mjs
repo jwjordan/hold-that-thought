@@ -8,8 +8,10 @@
 // One line per step; on the first failed check it prints the reason and exits 1. With --shots, a front and a rear PNG
 // per step at true size (72x16 RGB, 160x80 greyscale). With --catalog, the four catalog pairs are also written to
 // <root>/bar/screenshots/ (true size) and <root>/docs/screens/ (front 8x, rear 4x).
-// If the firmware's API is older than the manifest's api_version it prints one line and exits 2.
-// The app is left stopped at the end.
+// If the firmware's API is older than the manifest's api_version it prints one line and exits 2. It also fails at once
+// when the app's settings on the bar are not the defaults (the frame checks assume them).
+// The script advances the emulator's clock (twice by eleven minutes, through /_emu/time); that cannot be put back.
+// It overwrites the app's inbox.json and leaves the app stopped at the end.
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -46,8 +48,14 @@ function check(cond, reason) {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function http(method, path, body, type = "application/octet-stream") {
-  const res = await fetch(BASE + path, { method, body, headers: body === undefined ? {} : { "Content-Type": type } });
-  const text = await res.text();
+  let text;
+  let res;
+  try {
+    res = await fetch(BASE + path, { method, body, headers: body === undefined ? {} : { "Content-Type": type }, signal: AbortSignal.timeout(5000) });
+    text = await res.text();
+  } catch (err) {
+    throw new Fail(method + " " + path + ": " + (err?.name === "TimeoutError" ? "no answer within 5 s" : String(err?.message ?? err)));
+  }
   if (!res.ok) throw new Fail(method + " " + path + " answered " + res.status + ": " + text.slice(0, 120));
   return text;
 }
@@ -167,10 +175,16 @@ const region = (back, x0, y0, x1, y1) => {
 };
 /** The full-height strip of the rear from x0 to x1. */
 const column = (back, x0, x1) => region(back, x0, 0, x1, 80);
+/** The rear's header line (HELD, STILL HELD, READY, ...) and footer line (today's stats in Ready), app columns only. */
+const header = (fr) => region(fr.back, 0, 0, 100, 15);
+const footer = (fr) => region(fr.back, 0, 63, REAR_APP_END, 80);
+const sameRear = (a, b) => a.back.equals(b.back);
 
 // --- Steps --------------------------------------------------------------------------------------------------------
 
 let statusColumn = null;
+let readyBefore = null; // the Ready frame before the first hold
+let heldStandalone = null; // the plain held frame of a hold on the bar alone
 let prev = null;
 let n = 0;
 let heapPeak = 0;
@@ -178,7 +192,14 @@ const catalog = {};
 
 /** Checks the frames every step shares and saves them. `front`: the expected front colour; `changed: false`: the frame must equal the previous one; `app: false`: skip the app-only checks. */
 async function frames(name, { front: want, changed = true, app = true } = {}) {
-  const fr = await grab();
+  let fr = await grab();
+  // The app writes the outbox before it draws: when a change is expected, wait for it (up to 3 s), and for the wanted front colour
+  // (an intermediate frame, such as "Reopening...", can change the rear before the front is drawn). One shared deadline.
+  const unsettled = () => fr.front.equals(prev.front) && fr.back.equals(prev.back) || (want && frontColour(fr.front).colour !== want);
+  for (const t0 = Date.now(); changed && prev !== null && unsettled() && Date.now() - t0 < 3000; ) {
+    await sleep(100);
+    fr = await grab();
+  }
   if (app) {
     const fc = frontColour(fr.front);
     check(fc.lit > 20, "front is blank");
@@ -228,9 +249,21 @@ async function main() {
   if (SHOTS) mkdirSync(SHOTS, { recursive: true });
   const st = await emuState();
   console.log("emulator " + BASE + "  firmware " + st.firmware?.name + " (" + st.firmware?.commit + ")  API " + st.api_version);
+  if (typeof st.api_version !== "string" || !/^\d+\.\d+\.\d+$/.test(st.api_version)) {
+    console.log("FAIL  the emulator reported no valid api_version (got " + JSON.stringify(st.api_version) + ")");
+    process.exit(1);
+  }
   if (older(st.api_version, MANIFEST.api_version)) {
     console.log("FAIL  firmware API " + st.api_version + " is older than the app's api_version " + MANIFEST.api_version);
     process.exit(2);
+  }
+  // The frame checks assume the default settings (a green FOCUS front when idle): read them, never change them.
+  const want = Object.fromEntries(Object.entries(JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "bar", "src", "appmeta", "settings.json"), "utf8")).fields).map(([k, f]) => [k, f.default]));
+  const got = JSON.parse(await http("GET", "/api/apps/settings?app_id=" + APP)).values ?? {};
+  const differ = Object.keys(want).filter((k) => got[k] !== want[k]);
+  if (differ.length > 0) {
+    console.log("FAIL  the app's settings on the bar are not the defaults (" + differ.map((k) => k + "=" + JSON.stringify(got[k])).join(", ") + "); reset them in the bar's app settings");
+    process.exit(1);
   }
   if (await isRunning()) {
     await http("POST", "/api/apps/quit");
@@ -257,7 +290,7 @@ async function main() {
     }
     check(value.heldId === null && value.resume === null, "ready outbox holds something: " + JSON.stringify(value));
     await sleep(500);
-    await frames("ready", { front: "green" });
+    readyBefore = await frames("ready", { front: "green" });
     return note;
   });
 
@@ -275,23 +308,27 @@ async function main() {
     const { value } = await until(outbox, (o) => typeof o?.heldId === "string", 3000, "heldId set");
     check(value.resume === null, "standalone hold wrote a resume request: " + JSON.stringify(value));
     await sleep(600);
-    await frames("held-standalone", { front: "amber" });
+    heldStandalone = await frames("held-standalone", { front: "amber" });
   });
 
+  let heldBeforeReturn, welcome;
   await step("return shows WELCOME BACK", async () => {
     await http("POST", "/_emu/time?pass=" + 11 * 60_000); // eleven minutes away
     await sleep(300);
-    prev = await grab();
+    prev = heldBeforeReturn = await grab();
     await press("start");
     const { value } = await until(outbox, (o) => o?.heldId === null, 3000, "heldId cleared");
     check(value.resume === null, "standalone return wrote a resume request");
     await sleep(600);
-    await frames("welcome", { front: "green" });
+    welcome = await frames("welcome", { front: "green" });
+    check(!sameRear(welcome, heldBeforeReturn), "rear did not change from the held frame");
   });
 
   await step("ready after the banner", async () => {
     await sleep(3500);
     const fr = await frames("ready-stats", { front: "green" });
+    check(!sameRear(fr, welcome), "rear is still the banner frame");
+    check(!footer(fr).equals(footer(readyBefore)), "today's stats line is the same as before the hold");
     catalog[2] = fr;
   });
 
@@ -315,10 +352,15 @@ async function main() {
   });
 
   await step("no answer gives retry", async () => {
+    // The app waits six seconds for an answer: 4 s after the script saw the request it must still be pending.
+    await sleep(Math.max(0, resumeSeenAt + 4000 - Date.now()));
+    const early = await outbox();
+    check(early?.resume?.requestId === requestId, "resume no longer pending " + (Date.now() - resumeSeenAt) + " ms after it was seen: " + JSON.stringify(early?.resume));
     await until(outbox, (o) => o?.resume === null, 9000, "resume back to null");
     const ms = Date.now() - resumeSeenAt;
     check((await outbox())?.heldId === linkedId, "thought no longer held after retry");
-    await frames("retry", { front: "amber" });
+    const fr = await frames("retry", { front: "amber" });
+    check(!header(fr).equals(header(catalog[1])), "rear header is the plain held one, not STILL HELD");
     return "resume cleared " + ms + " ms after it was seen";
   });
 
@@ -330,12 +372,14 @@ async function main() {
     await until(outbox, (o) => o?.resume === null && o.heldId === null && o.seenSeq === seq, 5000, "resume and heldId cleared");
     const ms = Date.now() - t0;
     catalog[4] = await frames("reopened", { front: "green" });
+    await sleep(3500); // the banner ends
+    prev = await grab();
+    check(!sameRear(catalog[4], prev), "rear right after the answer is the same as Ready after the banner: no REOPENED banner");
     return "cleared " + ms + " ms after the answer";
   });
 
   const longId = "e2e-long-" + Date.now().toString(36);
   await step("240-character cue pages with the wheel", async () => {
-    await sleep(3500); // the banner ends
     await inbox({ id: longId, capturedAt: (await barNow()) - 3 * 60_000, cue: LONG_CUE });
     await until(outbox, (o) => o?.heldId === longId, 5000, "heldId " + longId);
     await sleep(400);
@@ -368,7 +412,7 @@ async function main() {
     await frames("closed", { app: false });
   });
 
-  await step("restart keeps the linked thought", async () => {
+  await step("restart shows the linked thought again", async () => {
     await launch();
     await until(outbox, (o) => o?.open === true && o.heldId === keptId, 5000, "open:true holding " + keptId);
     await sleep(500);
@@ -386,12 +430,46 @@ async function main() {
     await frames("half-written", { front: "amber", changed: false });
   });
 
-  // Leave the bar as found: the thought cleared, the app stopped.
-  await inbox(null);
-  await until(outbox, (o) => o?.heldId === null && o.seenSeq === seq, 5000, "cleanup: thought cleared");
-  if (await isRunning()) {
+  await step("restart keeps a hold on the bar alone", async () => {
+    // No thought in the inbox, so after the restart only the app's saved state (localStorage) can bring the hold back.
+    await inbox(null);
+    await until(outbox, (o) => o?.heldId === null && o.seenSeq === seq, 5000, "the linked thought cleared");
+    await sleep(3500);
+    const ready0 = await grab();
+    await press("start");
+    const { value } = await until(outbox, (o) => typeof o?.heldId === "string", 3000, "heldId set");
+    check(value.resume === null, "standalone hold wrote a resume request: " + JSON.stringify(value));
+    const id = value.heldId;
+    await http("POST", "/_emu/time?pass=" + 11 * 60_000);
     await press("back");
-    await until(isRunning, (r) => !r, 5000, "cleanup: app stopped");
+    await until(outbox, (o) => o?.open === false, 3000, "open:false");
+    await until(isRunning, (r) => !r, 5000, "app stopped");
+    await sleep(500);
+    prev = await grab();
+    await launch();
+    const { value: after } = await until(outbox, (o) => o?.open === true && o.seenSeq === seq, 5000, "open:true after the restart");
+    check(after.heldId === id, "heldId after the restart is " + JSON.stringify(after.heldId) + ", expected " + id);
+    await sleep(500);
+    const fr = await frames("restarted-standalone", { front: "amber" });
+    check(footer(fr).equals(footer(heldStandalone)), "rear after the restart is not a held frame of a hold on the bar alone");
+    await press("start");
+    await until(outbox, (o) => o?.heldId === null, 3000, "heldId cleared");
+    await sleep(4000);
+    prev = await grab();
+    check(!footer(prev).equals(footer(ready0)), "today's stats line did not change after the restored hold ended");
+  });
+
+  // Cleanup: the thought cleared, the app stopped. (The emulator's clock stays advanced.)
+  try {
+    await inbox(null);
+    await until(outbox, (o) => o?.heldId === null && o.seenSeq === seq, 5000, "thought cleared");
+    if (await isRunning()) {
+      await press("back");
+      await until(isRunning, (r) => !r, 5000, "app stopped");
+    }
+  } catch (err) {
+    console.log("FAIL  cleanup: " + (err instanceof Fail ? err.message : String(err?.stack ?? err).split("\n")[0]));
+    process.exit(1);
   }
   console.log("heap peak " + heapPeak + " bytes");
 

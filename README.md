@@ -8,6 +8,10 @@ Someone says "got a second?" in the middle of your work. Ten minutes later the d
 
 The front display faces the room; the rear display faces you. Both were captured from the BUSY Bar Emulator.
 
+![The companion's popup holding "Check West renewals before revising Q3."](docs/screens/popup-held.png)
+
+The Chrome companion's popup while it holds that thought, captured in Chromium against the emulated bar.
+
 ## What it does
 
 **On the bar alone.** Pick what you are working on with the wheel. When you are interrupted, press Start: the front display shows a label such as IN CHAT to the room, and the rear display shows you what you were doing and how long you have been away. When you are back, press Start again. The bar welcomes you back and adds the interruption to today's count.
@@ -155,7 +159,7 @@ In `extension/`, `npm run zip` builds and writes the release zip. From the repos
 
 ## Status
 
-As of December 2026: the unit and contract tests pass on Node 24. The bar app has run on the BUSY Bar Emulator, driven by [`e2e/bar-emulator.mjs`](e2e/bar-emulator.mjs), on firmware 1.5.1 and 1.4.1, and every step passed on both. Firmware 1.3.1 refuses to install the app; [docs/emulator-run.md](docs/emulator-run.md) has the details. The app has not been run on a physical BUSY Bar. The companion has not yet been run in a browser.
+As of December 2026: the unit and contract tests pass on Node 24. The bar app has run on the BUSY Bar Emulator, driven by [`e2e/bar-emulator.mjs`](e2e/bar-emulator.mjs), on firmware 1.5.1 and 1.4.1, and every step passed on both. Firmware 1.3.1 refuses to install the app; [docs/emulator-run.md](docs/emulator-run.md) has the details. The companion has run in Chromium against the bar app on the emulator, driven by [`e2e/extension/run.mjs`](e2e/extension/run.mjs), and every scenario passed; [docs/extension-run.md](docs/extension-run.md) has the record. Two things were not exercised: a physical BUSY Bar, and the keyboard shortcut itself, because automation cannot press it. Captures in that run came from the toolbar button.
 
 ## License
 
