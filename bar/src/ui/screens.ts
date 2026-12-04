@@ -32,6 +32,7 @@ import {
   FRONT_HELD_COLOR,
   FRONT_IDLE_COLOR,
   FRONT_LABEL_MAX,
+  FRONT_TRAILING_BLANK,
   FRONT_W,
   GREY,
   HEADER_FONT,
@@ -64,12 +65,12 @@ export function frontLabel(view: ViewModel, labels: Labels): { text: string; col
   return { text: labels.heldLabel, color: FRONT_HELD_COLOR };
 }
 
-/** Front elements: one label centred both ways in the largest font that fits, or nothing. */
+/** Front elements: one label, its ink centred both ways, in the largest font that fits, or nothing. */
 export function frontElements(view: ViewModel, labels: Labels): Element[] {
   const label = frontLabel(view, labels);
   if (label === null) return [];
   const font = largestFitting(label.text, FRONT_FONTS, FRONT_LABEL_MAX);
-  const x = Math.floor((FRONT_W - widthOf(label.text, font)) / 2);
+  const x = Math.floor((FRONT_W - (widthOf(label.text, font) - FRONT_TRAILING_BLANK)) / 2);
   const row = Math.floor((FRONT_H - capHeight(font)) / 2);
   return [text(ID.frontLabel, "front", label.text, font, label.color, x, row)];
 }

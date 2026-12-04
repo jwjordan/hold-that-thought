@@ -1,0 +1,696 @@
+// Loads the real extension into Playwright's Chromium and drives it against the bar app on a BUSY Bar Emulator.
+// Plain Node 24. Prints one line per scenario and exits non-zero when any scenario fails. See README.md.
+import { chromium } from "playwright";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync, existsSync } from "node:fs";
+import http from "node:http";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve, extname } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const REPO = resolve(HERE, "../..");
+const BAR = process.env.HTT_BAR ?? "http://127.0.0.1:8641";
+const BAR_HOST = new URL(BAR).host;
+const KEY_FILE = process.env.HTT_EXT_KEY_FILE ?? "";
+const SHOTS = process.env.HTT_SHOTS ?? ""; // folder for popup screenshots; none when empty
+const APP_ID = "app.jwjordan.hold_that_thought";
+const DATA = `/ext/apps_data/js_apps/${APP_ID}`;
+const SENTENCE = "Check West renewals before revising Q3.";
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const work = mkdtempSync(join(process.env.HTT_TMP ?? tmpdir(), "htt-e2e-"));
+
+// ---------- the extension under test: built into a temporary folder, manifest adjusted for the test only ----------
+const ext = join(work, "ext");
+execFileSync(process.execPath, [join(REPO, "extension/scripts/build.ts"), ext], { stdio: "ignore" });
+const manifest = JSON.parse(readFileSync(join(ext, "manifest.json"), "utf8"));
+if (KEY_FILE !== "") manifest.key = readFileSync(KEY_FILE, "utf8").trim();
+manifest.host_permissions.push("http://127.0.0.1/*");
+writeFileSync(join(ext, "manifest.json"), JSON.stringify(manifest, null, 2));
+
+// ---------- fixture site on http://localhost:<port> (no host permission: capture needs the activeTab grant) ----------
+const server = http.createServer((req, res) => {
+  const name = new URL(req.url, "http://x").pathname.replace(/^\/+/, "") || "page.html";
+  const file = join(HERE, "fixtures", name);
+  if (!/^[a-z]+\.html$/.test(name) || !existsSync(file)) {
+    res.writeHead(404).end();
+    return;
+  }
+  res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
+  res.end(readFileSync(file));
+});
+await new Promise((ok) => server.listen(0, "127.0.0.1", ok));
+const SITE = `http://localhost:${server.address().port}`;
+
+// ---------- the emulated bar ----------
+async function emu(path, init) {
+  const res = await fetch(BAR + path, init);
+  return res;
+}
+async function barFile(name) {
+  const res = await emu(`/api/storage/read?path=${encodeURIComponent(DATA + "/" + name)}`);
+  if (!res.ok) return null;
+  const text = await res.text();
+  try {
+    return { text, doc: JSON.parse(text) };
+  } catch {
+    return { text, doc: null };
+  }
+}
+const outbox = async () => (await barFile("outbox.json"))?.doc ?? null;
+const inbox = async () => (await barFile("inbox.json")) ?? { text: "", doc: null };
+const press = (key, long = false) => emu(`/_emu/press?key=${key}${long ? "&long=1" : ""}`, { method: "POST" });
+const running = async () => (await (await emu("/_emu/state")).json()).running?.id ?? null;
+const busyCli = (...args) =>
+  execFileSync(join(REPO, "bar/node_modules/.bin/busy-cli"), ["app", ...args, "--addr", BAR_HOST], { cwd: join(REPO, "bar"), stdio: "pipe" });
+const appStop = () => busyCli("stop");
+const appRun = () => busyCli("run", APP_ID);
+
+// ---------- browser ----------
+const profile = join(work, "profile");
+mkdirSync(profile);
+let ctx, b2, bcdp, extId, cdpPort;
+const hosts = new Map(); // host -> count, from context request events
+const swHosts = new Map(); // host -> count, from the service worker's fetch
+let errors = []; // console errors of the current scenario
+const popupErrorsHooked = new WeakSet();
+
+function countHost(map, url) {
+  let host;
+  try {
+    const u = new URL(url);
+    if (u.protocol === "chrome-extension:" || u.protocol === "data:" || u.protocol === "chrome:" || u.protocol === "about:") return;
+    host = u.host;
+  } catch {
+    return;
+  }
+  map.set(host, (map.get(host) ?? 0) + 1);
+}
+
+function hookWorker(w) {
+  if (!w.url().startsWith("chrome-extension://")) return;
+  w.on("console", (m) => {
+    if (m.type() === "error") errors.push("worker: " + m.text());
+  });
+}
+
+async function launch() {
+  ctx = await chromium.launchPersistentContext(profile, {
+    channel: "chromium",
+    headless: true,
+    args: [
+      "--remote-debugging-port=0",
+      "--enable-unsafe-extension-debugging",
+      `--disable-extensions-except=${ext}`,
+      `--load-extension=${ext}`,
+    ],
+  });
+  ctx.on("request", (r) => countHost(hosts, r.url()));
+  ctx.on("serviceworker", hookWorker);
+  const [first] = ctx.serviceWorkers();
+  const sw = first ?? (await ctx.waitForEvent("serviceworker", { timeout: 10_000 }));
+  if (first) hookWorker(first);
+  extId = new URL(sw.url()).host;
+  cdpPort = Number(readFileSync(join(profile, "DevToolsActivePort"), "utf8").split("\n")[0]);
+  b2 = null;
+  bcdp = await ctx.browser().newBrowserCDPSession();
+  await instrument();
+}
+
+async function worker() {
+  for (let i = 0; i < 50; i++) {
+    const w = ctx.serviceWorkers().find((x) => x.url().startsWith(`chrome-extension://${extId}/`));
+    if (w) return w;
+    await sleep(100);
+  }
+  throw new Error("no service worker");
+}
+
+/** Records the hosts the service worker fetches (the extension's fetch looks up the global at each call). */
+async function instrument() {
+  const w = await worker();
+  await w.evaluate(() => {
+    if (self.__httWrapped) return;
+    self.__httWrapped = true;
+    self.__httHosts = [];
+    const original = self.fetch.bind(self);
+    self.fetch = (url, init) => {
+      try {
+        self.__httHosts.push(new URL(String(url)).host);
+      } catch {}
+      return original(url, init);
+    };
+  });
+}
+async function drainWorkerHosts() {
+  const w = await worker();
+  const list = await w.evaluate(() => {
+    const l = self.__httHosts ?? [];
+    self.__httHosts = [];
+    return l;
+  });
+  for (const h of list) swHosts.set(h, (swHosts.get(h) ?? 0) + 1);
+}
+
+const sw = async (fn, arg) => (await worker()).evaluate(fn, arg);
+const state = async () => (await sw(() => chrome.storage.local.get("companionState"))).companionState ?? null;
+const badge = () =>
+  sw(async () => ({ text: await chrome.action.getBadgeText({}), color: await chrome.action.getBadgeBackgroundColor({}) }));
+
+async function waitFor(fn, timeout = 5000, every = 50) {
+  const start = Date.now();
+  for (;;) {
+    const v = await fn();
+    if (v) return { value: v, ms: Date.now() - start };
+    if (Date.now() - start > timeout) return null;
+    await sleep(every);
+  }
+}
+
+const popupUrl = () => `chrome-extension://${extId}/popup.html`;
+const popups = () =>
+  b2 === null ? [] : b2.contexts().flatMap((c) => c.pages()).filter((p) => !p.isClosed() && p.url().startsWith(popupUrl()));
+
+async function popupTargets() {
+  return (await bcdp.send("Target.getTargets")).targetInfos.filter((t) => t.type === "page" && t.url.startsWith(popupUrl()));
+}
+async function closePopups() {
+  for (const t of await popupTargets()) await bcdp.send("Target.closeTarget", { targetId: t.targetId }).catch(() => {});
+  await waitFor(async () => (await popupTargets()).length === 0, 2000);
+}
+
+/**
+ * A second Playwright connection over CDP sees the popup (the launching one does not list it), but only popups that
+ * exist when it connects, so it reconnects for each popup.
+ */
+async function attachPopup() {
+  if (b2 !== null) await b2.close().catch(() => {});
+  b2 = await chromium.connectOverCDP(`http://127.0.0.1:${cdpPort}`);
+  for (const c of b2.contexts()) c.on("request", (r) => countHost(hosts, r.url()));
+  return popups()[0] ?? null;
+}
+
+async function tabTargets() {
+  return (await bcdp.send("Target.getTargets", { filter: [{ type: "tab" }] })).targetInfos;
+}
+
+/** Invokes the toolbar action on the page's tab (Extensions.triggerAction): the real popup, with the activeTab grant. */
+async function openPopup(page) {
+  await closePopups();
+  await page.bringToFront();
+  const url = page.url();
+  const target = (await tabTargets()).find((t) => t.url === url);
+  if (!target) throw new Error("no tab target for " + url);
+  await bcdp.send("Extensions.triggerAction", { id: extId, targetId: target.targetId });
+  const appeared = await waitFor(async () => (await popupTargets()).length > 0, 5000);
+  const pop = appeared ? await attachPopup() : null;
+  if (!pop) throw new Error("popup did not open");
+  if (!popupErrorsHooked.has(pop)) {
+    popupErrorsHooked.add(pop);
+    pop.on("console", (m) => {
+      if (m.type() === "error") errors.push("popup: " + m.text());
+    });
+    pop.on("pageerror", (e) => errors.push("popup: " + e.message));
+  }
+  await pop.waitForSelector("main > section:not([hidden])", { timeout: 5000 });
+  return pop;
+}
+const visible = async (pop) => pop.evaluate(() => document.querySelector("main > section:not([hidden])")?.id ?? null);
+const mainText = (pop) => pop.locator("main").innerText();
+
+async function shot(pop, name) {
+  if (SHOTS === "") return;
+  mkdirSync(SHOTS, { recursive: true });
+  await pop.emulateMedia({ colorScheme: "light" });
+  await sleep(100);
+  await pop.screenshot({ path: join(SHOTS, `popup-${name}.png`), fullPage: true });
+  await pop.emulateMedia({ colorScheme: "dark" });
+  await sleep(100);
+  await pop.screenshot({ path: join(SHOTS, `popup-${name}-dark.png`), fullPage: true });
+  await pop.emulateMedia({ colorScheme: "light" });
+}
+
+async function newPage(path) {
+  const page = await ctx.newPage();
+  await page.goto(SITE + path);
+  return page;
+}
+async function select(page, id) {
+  await page.bringToFront();
+  if (id === null) await page.evaluate(() => getSelection().removeAllRanges());
+  else await page.locator("#" + id).selectText();
+}
+
+/** Opens the popup on the page and presses Hold this page; returns the popup. */
+async function capture(page) {
+  const pop = await openPopup(page);
+  await pop.click("#capture");
+  return pop;
+}
+const heldOnBar = (id, timeout = 5000) => waitFor(async () => (await outbox())?.heldId === id && id !== undefined, timeout);
+
+/** Clears anything held, through the popup, and waits for the bar to hold nothing. */
+async function reset(page) {
+  const s = await state();
+  if (s !== null && (s.thought !== null || s.pending !== null)) {
+    const pop = await openPopup(page);
+    if ((await visible(pop)) === "choice") await pop.click("#keep");
+    await pop.waitForSelector("#held:not([hidden])");
+    await pop.click("#forget");
+    await pop.waitForSelector("#ready:not([hidden])");
+    await closePopups();
+  }
+  await waitFor(async () => (await outbox())?.heldId === null, 8000);
+}
+
+// ---------- scenarios ----------
+const results = [];
+const facts = {};
+async function scenario(name, fn) {
+  errors = [];
+  let ok = false;
+  let detail = "";
+  try {
+    const r = await fn();
+    ok = r.ok;
+    detail = r.detail ?? "";
+  } catch (e) {
+    ok = false;
+    detail = "threw: " + (e?.message ?? String(e)).split("\n")[0];
+  }
+  await sleep(200);
+  if (errors.length > 0) {
+    ok = false;
+    detail += (detail ? "; " : "") + "console errors: " + errors.join(" | ");
+  }
+  const line = `${name}: ${ok ? "PASS" : "FAIL"}${detail ? " - " + detail : ""}`;
+  console.log(line);
+  results.push({ name, ok, detail });
+}
+const fail = (detail) => ({ ok: false, detail });
+
+let base; // the fixture tab most scenarios open the popup on
+
+await launch();
+
+await scenario("1 fresh profile", async () => {
+  await sleep(1000); // let the worker start and log anything it has to say
+  const commands = await sw(() => chrome.commands.getAll());
+  const ours = commands.find((c) => c.name === "hold-that-thought");
+  facts.commands = commands;
+  base = await newPage("/page.html?s=1");
+  const pop = await openPopup(base);
+  const view = await visible(pop);
+  const text = await mainText(pop);
+  await shot(pop, "ready");
+  await closePopups();
+  const detail = `commands.getAll: ${JSON.stringify(commands.map((c) => ({ name: c.name, shortcut: c.shortcut })))}; popup: ${view}`;
+  return { ok: view === "ready" && /Ready/i.test(text) && ours !== undefined, detail };
+});
+
+await scenario("2 bar connection", async () => {
+  const pop = await openPopup(base);
+  await pop.click("summary");
+  await pop.fill("#address", BAR);
+  await pop.click("#save");
+  const saved = await waitFor(async () => (await pop.textContent("#bar-message")) === "Saved.", 5000);
+  await pop.click("#test");
+  const tested = await waitFor(async () => {
+    const t = await pop.textContent("#bar-message");
+    return t !== "Testing the saved address..." && t !== "Saved." ? t : null;
+  }, 5000);
+  await shot(pop, "connection");
+  await closePopups();
+  const s = await state();
+  const msg = tested?.value ?? "(no answer)";
+  return { ok: saved !== null && msg === "Connected to Hold That Thought on the bar." && s.bar.address === BAR, detail: `saved ${s.bar.address}; test says "${msg}"` };
+});
+
+let held; // the page of the thought held in scenario 3
+await scenario("3 capture a selection", async () => {
+  held = await newPage("/page.html?s=3");
+  await select(held, "en");
+  const t0 = Date.now();
+  const pop = await capture(held);
+  await pop.waitForSelector("#held:not([hidden])", { timeout: 5000 });
+  const s = await state();
+  const id = s.thought?.thoughtId;
+  const onBar = await heldOnBar(id, 3000);
+  const ms = Date.now() - t0;
+  const cueShown = await pop.textContent("#cue");
+  await waitFor(async () => (await pop.textContent("#link")) === "On your BUSY Bar", 3000);
+  await shot(pop, "held");
+  await closePopups();
+  const ib = await inbox();
+  const leaks = ib.text.includes("localhost") || ib.text.includes(held.url()) || ib.text.includes("page.html");
+  facts.captureToBarMs = onBar ? ms : null;
+  return {
+    ok: cueShown === SENTENCE && onBar !== null && ib.doc?.thought?.cue === SENTENCE && !leaks,
+    detail: `capture to bar holding it: ${onBar ? ms + " ms" : "not within 3 s"}; inbox cue "${ib.doc?.thought?.cue}"; address in inbox: ${leaks}`,
+  };
+});
+
+await scenario("4 Start on the bar brings the tab back", async () => {
+  const s = await state();
+  const { tabId, windowId } = s.thought;
+  const other = await sw(async () => {
+    const t = await chrome.tabs.create({ url: "about:blank", active: true });
+    const w = await chrome.windows.create({ url: "about:blank", focused: true });
+    return { tab: t.id, win: w.id };
+  });
+  await sleep(500);
+  const before = (await tabTargets()).length;
+  const pre = await sw(async (a) => ({ active: (await chrome.tabs.get(a.tabId)).active, focused: (await chrome.windows.get(a.windowId)).focused }), { tabId, windowId });
+  await press("start");
+  const t0 = Date.now();
+  const back = await waitFor(
+    () => sw(async (a) => (await chrome.tabs.get(a.tabId)).active && (await chrome.windows.get(a.windowId)).focused, { tabId, windowId }),
+    5000,
+    25,
+  );
+  const ms = Date.now() - t0;
+  const cleared = await waitFor(async () => (await outbox())?.heldId === null && (await state()).thought === null, 8000);
+  const after = (await tabTargets()).length;
+  const b = await badge();
+  const pop = await openPopup(held);
+  const view = await visible(pop);
+  await closePopups();
+  await sw(async (o) => {
+    await chrome.tabs.remove(o.tab);
+    await chrome.windows.remove(o.win);
+  }, other);
+  facts.startToTabMs = back ? ms : null;
+  return {
+    ok: back !== null && cleared !== null && after === before && view === "ready" && b.text === "" && !pre.active,
+    detail: `Start to tab active and window focused: ${back ? ms + " ms" : "not within 5 s"} (before: tab active ${pre.active}, window focused ${pre.focused}); tabs ${before} -> ${after}; outbox heldId null: ${cleared !== null}; popup ${view}; badge "${b.text}"`,
+  };
+});
+
+await scenario("5 capture with nothing selected", async () => {
+  const p = await newPage("/page.html?s=5");
+  await select(p, null);
+  let pop = await capture(p);
+  await pop.waitForSelector("#held:not([hidden])");
+  const s1 = await state();
+  const cue1 = s1.thought.cue;
+  await heldOnBar(s1.thought.thoughtId);
+  await reset(p);
+  const q = await newPage("/notitle.html?s=5");
+  pop = await openPopup(q); // the grant lets the worker read the tab title
+  const tabTitle = await sw(async () => (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0]?.title);
+  await pop.click("#capture");
+  await pop.waitForSelector("#held:not([hidden])");
+  const s2 = await state();
+  const onBar = await heldOnBar(s2.thought.thoughtId);
+  const ib = await inbox();
+  const leaks = ib.text.includes("localhost") || ib.text.includes("notitle");
+  await closePopups();
+  await reset(q);
+  await q.close();
+  await p.close();
+  facts.noTitleTabTitle = tabTitle;
+  return {
+    ok: cue1 === "West renewals plan" && s2.thought.cue === "Saved page" && ib.doc?.thought?.cue === "Saved page" && onBar !== null && !leaks,
+    detail: `title cue "${cue1}"; no-title page: Chrome tab title "${tabTitle}", popup cue "${s2.thought.cue}", bar cue "${ib.doc?.thought?.cue}", address in inbox: ${leaks}`,
+  };
+});
+
+await scenario("6a closed source tab", async () => {
+  const p = await newPage("/page.html?s=6a");
+  await select(p, "en");
+  const pop = await capture(p);
+  await pop.waitForSelector("#held:not([hidden])");
+  const s = await state();
+  await heldOnBar(s.thought.thoughtId);
+  await closePopups();
+  await p.close();
+  const others = ctx.pages().map((x) => [x, x.url()]);
+  const opened = ctx.waitForEvent("page", { timeout: 6000 }).catch(() => null);
+  await press("start");
+  const np = await opened;
+  if (np) await np.waitForLoadState().catch(() => {});
+  const navigated = others.filter(([x, u]) => !x.isClosed() && x.url() !== u).length;
+  const done = await waitFor(async () => (await outbox())?.heldId === null, 8000);
+  const url = np?.url() ?? null;
+  if (np) await np.close();
+  return {
+    ok: url === SITE + "/page.html?s=6a" && navigated === 0 && done !== null,
+    detail: `new tab: ${url}; other tabs navigated: ${navigated}`,
+  };
+});
+
+await scenario("6b navigated source tab", async () => {
+  const p = await newPage("/page.html?s=6b");
+  await select(p, "en");
+  const pop = await capture(p);
+  await pop.waitForSelector("#held:not([hidden])");
+  const s = await state();
+  await heldOnBar(s.thought.thoughtId);
+  await closePopups();
+  await p.goto(SITE + "/other.html?s=6b");
+  const readable = await sw(async (id) => (await chrome.tabs.get(id)).url ?? "(undefined)", s.thought.tabId);
+  const opened = ctx.waitForEvent("page", { timeout: 4000 }).catch(() => null);
+  await press("start");
+  const np = await opened;
+  if (np) await np.waitForLoadState().catch(() => {});
+  const done = await waitFor(async () => (await outbox())?.heldId === null, 8000);
+  const sourceUrl = p.url();
+  const result = np ? `a new tab opened at ${np.url()}` : "no new tab (the source tab was focused)";
+  facts.navigated = { readable, result, sourceUrl };
+  if (np) await np.close();
+  await p.close();
+  return { ok: done !== null && sourceUrl === SITE + "/other.html?s=6b", detail: `${result}; tab.url read by the worker after the navigation: ${readable}; source tab still at ${sourceUrl}` };
+});
+
+await scenario("7 Start twice within a second", async () => {
+  const p = await newPage("/page.html?s=7");
+  await select(p, "en");
+  const pop = await capture(p);
+  await pop.waitForSelector("#held:not([hidden])");
+  const s = await state();
+  await heldOnBar(s.thought.thoughtId);
+  await closePopups();
+  await p.close(); // with the tab gone, every restore opens a tab, so tab actions can be counted
+  const newPages = [];
+  const onPage = (x) => newPages.push(x);
+  ctx.on("page", onPage);
+  await press("start");
+  await sleep(400);
+  await press("start");
+  await waitFor(async () => (await outbox())?.heldId === null, 8000);
+  await sleep(3000);
+  ctx.off("page", onPage);
+  const urls = newPages.map((x) => x.url());
+  for (const x of newPages) await x.close().catch(() => {});
+  return { ok: newPages.length === 1, detail: `tabs opened: ${newPages.length} (${urls.join(", ")})` };
+});
+
+let thought8;
+await scenario("8 bar app closed, then started", async () => {
+  appStop();
+  const stopped = await waitFor(async () => (await running()) === null, 5000);
+  const p = await newPage("/page.html?s=8");
+  await select(p, "en");
+  const pop = await capture(p);
+  await pop.waitForSelector("#held:not([hidden])");
+  const s = await state();
+  thought8 = s.thought.thoughtId;
+  const said = await waitFor(async () => {
+    const t = await pop.textContent("#link");
+    return t === "Open Hold That Thought on the bar" ? t : null;
+  }, 15000);
+  const b = await badge();
+  const grey = JSON.stringify(b.color) === JSON.stringify([138, 156, 144, 255]);
+  await shot(pop, "waiting");
+  await closePopups();
+  appRun();
+  const t0 = Date.now();
+  const onBar = await heldOnBar(thought8, 15000);
+  const ms = Date.now() - t0;
+  await p.close();
+  return {
+    ok: stopped !== null && said !== null && b.text === "1" && grey && onBar !== null,
+    detail: `popup: "${said?.value ?? (await state()).link.status}"; badge "${b.text}" ${JSON.stringify(b.color)}; app start to bar holding the cue: ${onBar ? ms + " ms" : "not within 15 s"}`,
+  };
+});
+
+await scenario("9 second capture: Keep and Replace", async () => {
+  const p = await newPage("/page.html?s=9");
+  await select(p, "alt");
+  let pop = await capture(p);
+  await pop.waitForSelector("#choice:not([hidden])");
+  await shot(pop, "choice");
+  await pop.click("#keep");
+  await pop.waitForSelector("#held:not([hidden])");
+  const kept = (await state()).thought;
+  const keptCue = await pop.textContent("#cue");
+  await closePopups();
+  await select(p, "alt");
+  pop = await capture(p);
+  await pop.waitForSelector("#choice:not([hidden])");
+  await pop.click("#replace");
+  await pop.waitForSelector("#held:not([hidden])");
+  const now = (await state()).thought;
+  await closePopups();
+  const onBar = await heldOnBar(now.thoughtId, 5000);
+  const ib = await inbox();
+  await p.close();
+  return {
+    ok: kept.thoughtId === thought8 && keptCue === SENTENCE && now.cue === "Call Dana about the Q3 forecast." && onBar !== null && ib.doc?.thought?.cue === now.cue,
+    detail: `after Keep: "${keptCue}"; after Replace: popup "${now.cue}", bar heldId matches: ${onBar !== null}, bar cue "${ib.doc?.thought?.cue}"`,
+  };
+});
+
+await scenario("10 Forget, and a long press on the bar", async () => {
+  let pop = await openPopup(base);
+  await pop.click("#forget");
+  await pop.waitForSelector("#ready:not([hidden])");
+  await closePopups();
+  const cleared = await waitFor(async () => (await outbox())?.heldId === null && (await inbox()).doc?.thought === null, 5000);
+  const p = await newPage("/page.html?s=10");
+  await select(p, "en");
+  pop = await capture(p);
+  await pop.waitForSelector("#held:not([hidden])");
+  const id = (await state()).thought.thoughtId;
+  await heldOnBar(id);
+  await press("ok", true);
+  const gone = await waitFor(async () => (await state()).thought === null, 8000);
+  const view = await waitFor(async () => (await visible(pop)) === "ready", 3000);
+  await closePopups();
+  await p.close();
+  return {
+    ok: cleared !== null && gone !== null && view !== null,
+    detail: `Forget cleared the bar: ${cleared ? cleared.ms + " ms" : "no"}; long press cleared the popup's thought: ${gone ? gone.ms + " ms" : "no"}`,
+  };
+});
+
+let thought11;
+await scenario("11 capture on chrome://version", async () => {
+  const p = await newPage("/page.html?s=11");
+  await select(p, "en");
+  let pop = await capture(p);
+  await pop.waitForSelector("#held:not([hidden])");
+  thought11 = (await state()).thought;
+  await heldOnBar(thought11.thoughtId);
+  await closePopups();
+  const before = (await inbox()).text;
+  const c = await ctx.newPage();
+  await c.goto("chrome://version");
+  pop = await openPopup(c);
+  await pop.click("#capture");
+  const notice = await waitFor(async () => (await pop.textContent("#notices")) || null, 3000);
+  const after = await state();
+  await closePopups();
+  await c.close();
+  const same = after.thought?.thoughtId === thought11.thoughtId && after.pending === null && (await inbox()).text === before;
+  return { ok: notice?.value === "Only web pages can be held." && same, detail: `notice "${notice?.value}"; held thought untouched: ${same}` };
+});
+
+await scenario("12 browser restart with a thought held", async () => {
+  await drainWorkerHosts();
+  await b2?.close().catch(() => {});
+  await ctx.close();
+  await launch();
+  base = await newPage("/page.html?s=12");
+  const s = await state();
+  const opened = ctx.waitForEvent("page", { timeout: 8000 }).catch(() => null);
+  await press("start");
+  const np = await opened;
+  if (np) await np.waitForLoadState().catch(() => {});
+  const reopened = await waitFor(async () => {
+    const o = await outbox();
+    const i = (await inbox()).doc;
+    return o?.heldId === null && i?.result?.outcome === "reopened" ? i.result : null;
+  }, 8000);
+  return {
+    ok: s.thought?.thoughtId === thought11.thoughtId && np?.url() === thought11.url && reopened !== null,
+    detail: `held after restart: ${s.thought?.thoughtId === thought11.thoughtId}; opened ${np?.url() ?? "nothing"}; bar result ${JSON.stringify(reopened?.value ?? null)}`,
+  };
+});
+
+await scenario("13 Enter in the address field", async () => {
+  const order = [];
+  const hookOrder = (pop) =>
+    pop.evaluate(() => {
+      window.__order = [];
+      document.addEventListener("change", (e) => window.__order.push("change:" + e.target.id), true);
+      document.addEventListener("submit", () => window.__order.push("submit"), true);
+    });
+  // a) type a password, edit the address (same bar), Enter in the address field
+  let pop = await openPopup(base);
+  await pop.click("summary");
+  await hookOrder(pop);
+  await pop.fill("#password", "e2e-pw");
+  await pop.fill("#address", "127.0.0.1:8641");
+  await pop.press("#address", "Enter");
+  await waitFor(async () => (await pop.textContent("#bar-message")) === "Saved.", 3000);
+  order.push(await pop.evaluate(() => window.__order.join(",")));
+  const a = (await state()).bar;
+  await closePopups();
+  // b) without touching the password, change the address to another origin and press Enter
+  pop = await openPopup(base);
+  await pop.click("summary");
+  await hookOrder(pop);
+  await pop.fill("#address", "http://127.0.0.1:8649");
+  await pop.press("#address", "Enter");
+  await waitFor(async () => (await pop.textContent("#bar-message")) === "Saved.", 3000);
+  order.push(await pop.evaluate(() => window.__order.join(",")));
+  const b = (await state()).bar;
+  // restore the working connection
+  await pop.fill("#address", BAR);
+  await pop.fill("#password", "");
+  await pop.click("#save");
+  await waitFor(async () => (await state()).bar.address === BAR && (await state()).bar.password === "", 3000);
+  await closePopups();
+  const r = (await state()).bar;
+  facts.enter = { order, a, b };
+  return {
+    ok: r.address === BAR && r.password === "",
+    detail: `a) events ${order[0]}, saved ${JSON.stringify(a)}; b) events ${order[1]}, saved ${JSON.stringify(b)}`,
+  };
+});
+
+await scenario("14 Cyrillic and Chinese selections", async () => {
+  const got = {};
+  for (const id of ["ru", "zh"]) {
+    const p = await newPage(`/page.html?s=14${id}`);
+    await select(p, id);
+    const pop = await capture(p);
+    await pop.waitForSelector("#held:not([hidden])");
+    const t = (await state()).thought;
+    await heldOnBar(t.thoughtId);
+    got[id] = { popup: t.cue, bar: (await inbox()).doc?.thought?.cue };
+    await closePopups();
+    await reset(p);
+    await p.close();
+  }
+  facts.scripts = got;
+  return { ok: got.ru.bar !== undefined && got.zh.bar !== undefined, detail: `ru: popup "${got.ru.popup}" bar "${got.ru.bar}"; zh: popup "${got.zh.popup}" bar "${got.zh.bar}"` };
+});
+
+await scenario("15 hosts contacted", async () => {
+  await drainWorkerHosts();
+  const allowed = new Set([new URL(SITE).host, BAR_HOST]);
+  const seen = [...new Set([...hosts.keys(), ...swHosts.keys()])];
+  const extra = seen.filter((h) => !allowed.has(h));
+  return {
+    ok: extra.length === 0,
+    detail: `request events: ${JSON.stringify(Object.fromEntries(hosts))}; worker fetches: ${JSON.stringify(Object.fromEntries(swHosts))}`,
+  };
+});
+
+if (process.env.HTT_FACTS) writeFileSync(process.env.HTT_FACTS, JSON.stringify(facts, null, 2));
+console.log(`browser ${ctx.browser()?.version()}; capture via Extensions.triggerAction on the tab, then a click on Hold this page`);
+await b2?.close().catch(() => {});
+await ctx.close().catch(() => {});
+server.close();
+if ((await running().catch(() => null)) === null) {
+  try {
+    appRun();
+  } catch {}
+}
+rmSync(work, { recursive: true, force: true });
+const failed = results.filter((r) => !r.ok).length;
+console.log(`${results.length - failed} passed, ${failed} failed`);
+process.exit(failed === 0 ? 0 : 1);

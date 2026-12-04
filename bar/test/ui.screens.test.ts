@@ -4,7 +4,7 @@ import type { ViewModel } from "../src/core/view.ts";
 import type { Mode } from "../src/core/types.ts";
 import { createRear, frontElements, type Element } from "../src/ui/screens.ts";
 import { widthOf } from "../src/ui/text.ts";
-import { FRONT_HELD_COLOR, FRONT_IDLE_COLOR, FRONT_W, ID, REAR_MARGIN_X, REAR_TEXT_W, REAR_W } from "../src/ui/theme.ts";
+import { FRONT_HELD_COLOR, FRONT_IDLE_COLOR, FRONT_TRAILING_BLANK, FRONT_W, ID, REAR_MARGIN_X, REAR_STATUS_X, REAR_TEXT_W } from "../src/ui/theme.ts";
 import { HELD_LABELS, IDLE_LABELS } from "../src/io/settings.ts";
 
 const LABELS = { heldLabel: "IN CHAT", idleLabel: "FOCUS" };
@@ -40,7 +40,7 @@ test("rear, ready: header, activity, hint, divider, stats", () => {
 
 const rows: Array<[string, Partial<ViewModel>, string, string]> = [
   ["held, linked", { mode: "held", heldLinked: true, elapsedMin: 7 }, "HELD  7 MIN", "Press START to reopen"],
-  ["held, standalone", { mode: "held", elapsedMin: 0 }, "HELD  NOW", "Press START when you are back"],
+  ["held, standalone", { mode: "held", elapsedMin: 0 }, "HELD  JUST NOW", "Press START when you are back"],
   ["held, an hour", { mode: "held", heldLinked: true, elapsedMin: 125 }, "HELD  2 H 5 MIN", "Press START to reopen"],
   ["resuming", { mode: "resuming", heldLinked: true, elapsedMin: 7 }, "HELD  7 MIN", "Reopening..."],
   ["retry", { mode: "retry", heldLinked: true, elapsedMin: 8 }, "STILL HELD  8 MIN", "Press START to retry"],
@@ -72,7 +72,7 @@ test("rear, first cue line bold, the rest regular; all inside the display", () =
   assert.deepEqual(fonts, ["bold", "normal", "normal"]);
   for (const el of els) {
     if (el.type !== "text") continue;
-    assert.ok((el.x ?? 0) >= REAR_MARGIN_X && (el.x ?? 0) + widthOf(el.text, el.font) <= REAR_W - REAR_MARGIN_X, el.id);
+    assert.ok((el.x ?? 0) >= REAR_MARGIN_X && (el.x ?? 0) + widthOf(el.text, el.font) <= REAR_MARGIN_X + REAR_TEXT_W, el.id);
     assert.equal(el.display, "back");
     assert.match(el.text, /^[\x20-\x7e]+$/);
   }
@@ -109,7 +109,9 @@ test("front, ready and reopened show the idle label in green, centred", () => {
     assert.equal(el.color, FRONT_IDLE_COLOR);
     assert.equal(el.display, "front");
     const w = widthOf("FOCUS", el.font);
-    assert.ok(Math.abs((el.x ?? 0) * 2 + w - FRONT_W) <= 1, "centred");
+    // Centred on the ink: the advance ends in a blank column.
+    assert.equal(el.x, 17, "FOCUS: 17 px clear each side");
+    assert.ok(Math.abs((el.x ?? 0) * 2 + w - FRONT_TRAILING_BLANK - FRONT_W) <= 1, "centred");
     assert.equal(el.y, 1);
   }
 });
@@ -152,8 +154,28 @@ test("the ready activity is cut to fit", () => {
   assert.ok(t.endsWith("...") && widthOf(t, "bold") <= REAR_TEXT_W);
 });
 
+test("rear: nothing reaches the firmware's status column, with a gap", () => {
+  assert.ok(REAR_MARGIN_X + REAR_TEXT_W <= REAR_STATUS_X - 4);
+  const LONG3 = LONG + " " + LONG + " " + LONG;
+  const views: Partial<ViewModel>[] = [
+    { mode: "ready", activity: "WWWWWWWWWWWWWWWWWWWW", statsCount: 12, statsMin: 345 },
+    { mode: "held", cue: LONG3, page: 1 },
+    { mode: "retry", heldLinked: true, cue: LONG3, atCap: true },
+    { mode: "resuming", heldLinked: true, cue: "W".repeat(240) },
+    { mode: "reopened", heldLinked: true, cue: LONG3, awayMin: 1439 },
+  ];
+  for (const over of views) {
+    for (const el of rearOf(view(over))) {
+      const right = el.type === "text" ? (el.x ?? 0) + widthOf(el.text, el.font) : (el.x ?? 0) + (el.type === "rectangle" ? el.width : 0);
+      assert.ok(right <= REAR_MARGIN_X + REAR_TEXT_W, over.mode + " " + el.id + " ends at " + right);
+    }
+  }
+  const divider = rearOf(view({})).find((e) => e.id === ID.divider)!;
+  assert.ok(divider.type === "rectangle" && divider.x === REAR_MARGIN_X && divider.width === REAR_TEXT_W);
+});
+
 test("rear: the longest headers fit beside the page marker", () => {
-  for (const over of [{ mode: "retry", atCap: true }, { mode: "retry", elapsedMin: 1439 }, { mode: "held", atCap: true }] as const) {
+  for (const over of [{ mode: "retry", elapsedMin: 0 }, { mode: "held", elapsedMin: 0 }, { mode: "retry", atCap: true }, { mode: "retry", elapsedMin: 1439 }, { mode: "held", atCap: true }] as const) {
     const els = rearOf(view({ heldLinked: true, cue: LONG + " " + LONG + " " + LONG, ...over }));
     const header = els.find((e) => e.id === ID.header)!;
     const marker = els.find((e) => e.id === ID.pageMarker)!;

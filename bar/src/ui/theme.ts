@@ -11,6 +11,11 @@ export const FRONT_H = 16;
 export const FRONT_LABEL_MAX = 70;
 /** Tried in order; the first whose measured width fits FRONT_LABEL_MAX is used. */
 export const FRONT_FONTS: readonly DeviceFont[] = ["extra_large", "bold", "small"];
+/**
+ * Each glyph's advance ends in one blank column, so a label's ink is its measured width less this. The front label is
+ * centred on its ink, not its advance: FOCUS otherwise sat a pixel left (16 px clear on the left, 18 on the right).
+ */
+export const FRONT_TRAILING_BLANK = 1;
 export const FRONT_IDLE_COLOR = "#35D08AFF";
 export const FRONT_HELD_COLOR = "#FFB000FF";
 
@@ -18,8 +23,18 @@ export const FRONT_HELD_COLOR = "#FFB000FF";
 export const REAR_W = 160;
 export const REAR_H = 80;
 export const REAR_MARGIN_X = 4;
-/** Text width between the side margins. */
-export const REAR_TEXT_W = REAR_W - 2 * REAR_MARGIN_X;
+/**
+ * While an app runs, the firmware draws a status column (Wi-Fi, sound, USB, battery) on the right of the rear
+ * display, over the app's elements. Measured on the emulator (firmware 1.5.1 and 1.3.1): its leftmost pixel is x = 149 (the USB icon).
+ */
+export const REAR_STATUS_X = 149;
+/** Clear pixels between the app's content and the status column. */
+export const REAR_STATUS_GAP = 7;
+/**
+ * Width of the app's content: from the left margin to just before the gap, so everything ends at x = 141, where
+ * the firmware's own menu ends.
+ */
+export const REAR_TEXT_W = REAR_STATUS_X - REAR_STATUS_GAP - REAR_MARGIN_X;
 
 export const HEADER_FONT: DeviceFont = "small";
 export const HEADER_ROW = 3;

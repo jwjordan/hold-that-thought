@@ -2,7 +2,11 @@
 
 Someone says "got a second?" in the middle of your work. Ten minutes later the document is easy to find, but the thought you were holding is gone. Hold That Thought is an app for the [BUSY Bar](https://busy.app) that keeps the thought for you.
 
-<!-- Screenshots go here: front and rear displays in each state, and the companion popup. -->
+![Front display: IN CHAT in amber](docs/screens/front-1.png)
+
+![Rear display: HELD 7 MIN, the cue "Check West renewals before revising Q3." and "Press START to reopen"](docs/screens/back-1.png)
+
+The front display faces the room; the rear display faces you. Both were captured from the BUSY Bar Emulator.
 
 ## What it does
 
@@ -149,7 +153,7 @@ In `extension/`, `npm run zip` builds and writes the release zip. From the repos
 
 ## Status
 
-As of December 2026: the unit and contract tests pass on Node 24. The app has not yet been run on a BUSY Bar or on the BUSY Bar Emulator.
+As of December 2026: the unit and contract tests pass on Node 24. The bar app has run on the BUSY Bar Emulator, driven by [`e2e/bar-emulator.mjs`](e2e/bar-emulator.mjs), on firmware 1.5.1 and 1.3.1. On 1.5.1 every step passed. On 1.3.1 only the steps without the companion's files ran and passed, because that firmware gives apps no file storage; [docs/emulator-run.md](docs/emulator-run.md) has the details. The app has not been run on a physical BUSY Bar. The companion has not yet been run in a browser.
 
 ## License
 

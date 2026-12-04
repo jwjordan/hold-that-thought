@@ -1,8 +1,8 @@
 /** The words on the rear display. Plain functions of numbers; no measuring. */
 
-/** "NOW" under a minute, "<n> MIN" under an hour, "<h> H <m> MIN" from an hour. */
+/** "JUST NOW" under a minute, "<n> MIN" under an hour, "<h> H <m> MIN" from an hour. */
 export function elapsedText(minutes: number): string {
-  if (minutes < 1) return "NOW";
+  if (minutes < 1) return "JUST NOW";
   if (minutes < 60) return minutes + " MIN";
   return Math.floor(minutes / 60) + " H " + (minutes % 60) + " MIN";
 }

@@ -56,12 +56,13 @@ test("page count and slicing", () => {
 });
 
 test("elapsed formatting", () => {
-  assert.equal(elapsedText(0), "NOW");
+  assert.equal(elapsedText(0), "JUST NOW");
   assert.equal(elapsedText(1), "1 MIN");
   assert.equal(elapsedText(59), "59 MIN");
   assert.equal(elapsedText(60), "1 H 0 MIN");
   assert.equal(elapsedText(125), "2 H 5 MIN");
-  assert.equal(heldHeader(0), "HELD  NOW");
+  assert.equal(heldHeader(0), "HELD  JUST NOW");
+  assert.equal(retryHeader(0), "STILL HELD  JUST NOW");
   assert.equal(heldHeader(7), "HELD  7 MIN");
   assert.equal(retryHeader(125), "STILL HELD  2 H 5 MIN");
   assert.equal(awayText(0), "Away under a minute");
