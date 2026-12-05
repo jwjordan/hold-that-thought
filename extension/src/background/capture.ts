@@ -10,7 +10,7 @@ export function normalizeCue(text: string): string {
   return points.length > CUE_MAX ? points.slice(0, CUE_MAX).join("").trimEnd() : flat;
 }
 
-/** What the probe answers in one frame: that frame's origin and its selected text. */
+/** What the probe answers in one frame: that frame's effective origin and its selected text. */
 export interface ProbeAnswer {
   origin: string;
   text: string;
@@ -18,10 +18,12 @@ export interface ProbeAnswer {
 
 /**
  * Runs inside the page via chrome.scripting.executeScript, so it must stay self-contained (no outer references).
- * Returns the frame's origin with the selected text, or with "" when there is none or it touches a password field.
+ * Returns the frame's effective origin (self.origin: an about:blank or srcdoc frame inherits its parent's, where
+ * location.origin reads "null"; a sandboxed frame's stays "null") with the selected text, or with "" when there is
+ * none or it touches a password field.
  */
 export function pageSelectionProbe(): ProbeAnswer {
-  const origin = String(location.origin);
+  const origin = String(self.origin);
   const answer = (text: string): ProbeAnswer => ({ origin, text });
   const LIMIT = 4000;
   const isPassword = (el: Element | null): boolean => {

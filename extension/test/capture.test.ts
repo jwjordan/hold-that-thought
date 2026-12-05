@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { normalizeCue, pageSelectionProbe, pickFrameSelection, readSelectionInFrames, SAVED_PAGE, usableTitle } from "../src/background/capture.ts";
+import { normalizeCue, pageSelectionProbe, pickFrameSelection, readSelectionInFrames, SAVED_PAGE, usableTitle, type ProbeAnswer } from "../src/background/capture.ts";
 import { captureAndSync, makeWorld, openPage } from "./fakes.ts";
 
 test("capture with a selection uses the selection as the cue", async () => {
@@ -232,12 +232,19 @@ interface FakeEl {
   nodeType: 1;
 }
 
-function withDom(active: FakeEl | null, selection: { text: string; anchor: FakeEl | null } | null, fn: () => void) {
+function withDom(
+  active: FakeEl | null,
+  selection: { text: string; anchor: FakeEl | null } | null,
+  fn: () => void,
+  origins: { location: string; self: string } = { location: "https://example.com", self: "https://example.com" },
+) {
   const g = globalThis as Record<string, unknown>;
   const prevDoc = g.document;
   const prevWin = g.window;
   const prevLoc = g.location;
-  g.location = { origin: "https://example.com" };
+  const prevSelf = Object.getOwnPropertyDescriptor(g, "self");
+  g.location = { origin: origins.location };
+  Object.defineProperty(g, "self", { value: { origin: origins.self }, configurable: true, writable: true });
   g.document = { activeElement: active };
   g.window = {
     getSelection: () =>
@@ -251,6 +258,8 @@ function withDom(active: FakeEl | null, selection: { text: string; anchor: FakeE
     g.document = prevDoc;
     g.window = prevWin;
     g.location = prevLoc;
+    if (prevSelf === undefined) delete g.self;
+    else Object.defineProperty(g, "self", prevSelf);
   }
 }
 
@@ -343,4 +352,18 @@ test("frames: when the all-frames call throws, the top frame is read; when that 
   await assert.rejects(readSelectionInFrames(async () => {
     throw new Error("Cannot access contents of the page");
   }));
+});
+
+test("H item 1: an about:blank or srcdoc frame answers its inherited origin, so its selection counts", () => {
+  let inner: ProbeAnswer | null = null;
+  withDom(body, { text: "Inside the srcdoc frame.", anchor: body }, () => (inner = pageSelectionProbe()), { location: "null", self: O });
+  assert.deepEqual(inner, { origin: O, text: "Inside the srcdoc frame." });
+  assert.equal(pickFrameSelection([at(0, ""), { frameId: 6, result: inner }]), "Inside the srcdoc frame.");
+});
+
+test("H item 1: a sandboxed frame (effective origin null) is still rejected", () => {
+  let inner: ProbeAnswer | null = null;
+  withDom(body, { text: "Sandboxed text.", anchor: body }, () => (inner = pageSelectionProbe()), { location: O, self: "null" });
+  assert.deepEqual(inner, { origin: "null", text: "Sandboxed text." });
+  assert.equal(pickFrameSelection([at(0, ""), { frameId: 6, result: inner }]), "");
 });

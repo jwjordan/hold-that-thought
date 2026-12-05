@@ -655,3 +655,51 @@ test("G2 item 4: losing access leaves a different notice showing, and access ret
   await w.bg.engine.round();
   assert.equal(w.storage.state().notice, other);
 });
+
+// --- H: fixes after the frame-origin review ---
+
+test("H item 2: a dirty snapshot whose writes reach the bar but lose their response backs off to the alarm", async () => {
+  const w = makeWorld();
+  openPage(w);
+  w.actor.publish();
+  const orig = w.bar.fetch;
+  let lost = 0;
+  w.deps.fetch = async (url, init) => {
+    const r = await orig(url, init);
+    if (!url.includes("/api/storage/write")) return r;
+    lost++;
+    w.actor.step(); // the bar applied the write and echoes our seq
+    return { ok: false, status: 500, headers: { get: () => null }, text: async () => '{"error":"x"}' };
+  };
+  w.restartWorker();
+  await w.bg.handle({ type: "capture" });
+  await settle();
+  assert.ok(lost > 0, "the first write was made and its response lost");
+  assert.equal(w.storage.state().inboxDirty, true);
+  assert.equal(w.actor.seenSeq, w.storage.state().inboxSeq, "the bar echoes our seq");
+  const since = w.storage.state().link.since;
+  const statuses: string[] = [];
+  const end = w.clock.t + PARK_AFTER_MS + 60_000;
+  while (w.scheduler.timeouts.length > 0 && w.clock.t < end) {
+    w.clock.t += Math.min(...w.scheduler.timeouts.map((t) => t.ms));
+    w.scheduler.runPending();
+    await settle();
+    statuses.push(w.storage.state().link.status);
+  }
+  const writes = lost;
+  assert.ok(statuses.length > 10, "rounds ran");
+  assert.deepEqual([...new Set(statuses)], ["waiting"], "the link never flips to ok between rounds");
+  assert.equal(w.storage.state().link.since, since, "link.since is not reset each round");
+  assert.equal(parked(w), true, "the alarm drives the rounds");
+  await settle();
+  assert.equal(lost, writes, "no more writes while parked");
+});
+
+test("H item 3: the revoked notice is stored once a different notice that hid it has gone", async () => {
+  const w = await revokedWorld(true);
+  const other = "Already holding a thought: Keep or Replace.";
+  assert.equal(w.storage.state().notice, other);
+  await w.bg.engine.update((s) => ({ ...s, notice: null })); // the other notice cleared
+  await w.bg.engine.round();
+  assert.equal(w.storage.state().notice, REVOKED, "the user is told to grant access again");
+});

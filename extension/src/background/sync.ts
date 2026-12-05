@@ -183,9 +183,9 @@ export class SyncEngine {
       // Access to this address was revoked in Chrome: no request; the snapshot stays pending.
       await this.setLink("waiting", this.deps.now());
       if (!this.revokedNoticed) {
-        this.revokedNoticed = true;
-        // A different notice already showing is left in place.
-        await this.update((cur) => (cur.notice === null || cur.notice === REVOKED ? { ...cur, notice: REVOKED } : null));
+        // A different notice already showing is left in place; a later round stores this one once that has gone.
+        const cur = await this.update((c) => (c.notice === null ? { ...c, notice: REVOKED } : null));
+        this.revokedNoticed = cur.notice === REVOKED;
       }
       return;
     }
@@ -196,8 +196,9 @@ export class SyncEngine {
     const now = this.deps.now();
     const p = plan(s, read, now, this.track);
     this.track = p.track;
-    // The bar has seen our seq: a write that failed on its response reached it, so the link is not stuck on it.
-    if (read.kind === "ok" && read.outbox.seenSeq === s.inboxSeq) this.writeFailed = false;
+    // The bar has seen our seq: a repair write that failed on its response reached it, so the link is not stuck on it.
+    // A dirty snapshot is still written in flush, so its echo does not clear the failure (the back-off keeps going).
+    if (read.kind === "ok" && read.outbox.seenSeq === s.inboxSeq && !s.inboxDirty) this.writeFailed = false;
     await this.setLink(this.writeFailed && p.link !== "denied" ? "waiting" : p.link, now);
     if (read.kind === "unreachable" || read.kind === "denied") return;
     if (p.restore !== null) await this.runRestore(p.restore, "bar");

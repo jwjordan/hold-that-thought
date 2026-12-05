@@ -53,6 +53,8 @@ execFileSync(process.execPath, [join(REPO, "extension/scripts/build.ts"), ext], 
 const manifest = JSON.parse(readFileSync(join(ext, "manifest.json"), "utf8"));
 if (KEY_FILE !== "") manifest.key = readFileSync(KEY_FILE, "utf8").trim();
 manifest.host_permissions.push(`${new URL(BAR).protocol}//${new URL(BAR).hostname}/*`);
+// Scenario 17b needs a frame on an origin the test copy holds a host permission for, whatever HTT_BAR names.
+if (!manifest.host_permissions.includes("http://127.0.0.1/*")) manifest.host_permissions.push("http://127.0.0.1/*");
 writeFileSync(join(ext, "manifest.json"), JSON.stringify(manifest, null, 2));
 
 // ---------- fixture site on http://localhost:<port> (no host permission: capture needs the activeTab grant) ----------
@@ -800,7 +802,7 @@ await scenario("16 another fragment is another place", async () => {
   };
 });
 
-await scenario("17 selections in frames: a same-origin frame's is the cue, a cross-origin frame's never is", async () => {
+await scenario("17 selections in frames: a same-origin (or srcdoc) frame's is the cue, a cross-origin frame's never is", async () => {
   const FRAMED = "Ask Priya for the signed Q3 contract.";
   // What the all-frames call itself returns on a tab, with the grant the popup gave.
   const allFrames = (tabId) =>
@@ -853,13 +855,43 @@ await scenario("17 selections in frames: a same-origin frame's is the cue, a cro
   await closePopups();
   await reset(q);
   await q.close();
+  // c) the selection is in a srcdoc frame (location.origin "null", effective origin the page's); none on top.
+  const INLINE = "Send Marco the revised venue budget.";
+  const r = await newPage("/srcdoc.html?s=17c");
+  const inline = r.frameLocator("#inline").locator("#framed");
+  await inline.waitFor();
+  await r.bringToFront();
+  await inline.selectText();
+  const pop3 = await capture(r);
+  await pop3.waitForSelector("#held:not([hidden])");
+  const th3 = (await state()).thought;
+  const cueShown3 = await pop3.textContent("#cue");
+  const onBar3 = await heldOnBar(th3.thoughtId);
+  const ib3 = await inbox();
+  const probe3 = await sw(async (tabId) => {
+    try {
+      const x = await chrome.scripting.executeScript({
+        target: { tabId, allFrames: true },
+        func: () => ({ location: location.origin, self: self.origin, text: String(getSelection()) }),
+      });
+      return { threw: false, frames: x.map((f) => ({ frameId: f.frameId, result: f.result })) };
+    } catch (e) {
+      return { threw: true, error: String(e?.message ?? e) };
+    }
+  }, th3.tabId);
+  facts.allFramesSrcdoc = probe3;
+  await closePopups();
+  await reset(r);
+  await r.close();
   return {
     ok:
       cueShown === FRAMED && th.cue === FRAMED && onBar !== null && ib.doc?.thought?.cue === FRAMED &&
-      reached && cueShown2 === "Framed notes" && th2.cue === "Framed notes" && onBar2 !== null && ib2.doc?.thought?.cue === "Framed notes",
+      reached && cueShown2 === "Framed notes" && th2.cue === "Framed notes" && onBar2 !== null && ib2.doc?.thought?.cue === "Framed notes" &&
+      cueShown3 === INLINE && th3.cue === INLINE && onBar3 !== null && ib3.doc?.thought?.cue === INLINE,
     detail:
       `a) popup cue "${cueShown}"; bar cue "${ib.doc?.thought?.cue}"; all-frames call (same-origin and [::1] frames): ${redact(probe)}; ` +
-      `b) selection in the 127.0.0.1 frame: probe reached it: ${reached}; popup cue "${cueShown2}"; bar cue "${ib2.doc?.thought?.cue}"; all-frames call: ${redact(probe2)}`,
+      `b) selection in the 127.0.0.1 frame: probe reached it: ${reached}; popup cue "${cueShown2}"; bar cue "${ib2.doc?.thought?.cue}"; all-frames call: ${redact(probe2)}; ` +
+      `c) selection in a srcdoc frame: popup cue "${cueShown3}"; bar cue "${ib3.doc?.thought?.cue}"; all-frames call (origins): ${redact(probe3)}`,
   };
 });
 
