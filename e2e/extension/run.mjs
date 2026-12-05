@@ -421,7 +421,7 @@ await scenario("4 Start on the bar brings the tab back", async () => {
   const t0 = Date.now();
   const back = await waitFor(
     () => sw(async (a) => (await chrome.tabs.get(a.tabId)).active && (await chrome.windows.get(a.windowId)).focused, { tabId, windowId }),
-    5000,
+    10000,
     25,
   );
   const ms = Date.now() - t0;
@@ -438,7 +438,7 @@ await scenario("4 Start on the bar brings the tab back", async () => {
   facts.startToTabMs = back ? ms : null;
   return {
     ok: back !== null && cleared !== null && after === before && view === "ready" && b.text === "" && !pre.active,
-    detail: `Start to tab active and window focused: ${back ? ms + " ms" : "not within 5 s"} (before: tab active ${pre.active}, window focused ${pre.focused}); tabs ${before} -> ${after}; outbox heldId null: ${cleared !== null}; popup ${view}; badge "${b.text}"`,
+    detail: `Start to tab active and window focused: ${back ? ms + " ms" : "not within 10 s"} (before: tab active ${pre.active}, window focused ${pre.focused}); tabs ${before} -> ${after}; outbox heldId null: ${cleared !== null}; popup ${view}; badge "${b.text}"`,
   };
 });
 
@@ -756,7 +756,7 @@ await scenario("16 another fragment is another place", async () => {
   let pop = await capture(p);
   await pop.waitForSelector("#held:not([hidden])");
   const s = await state();
-  await heldOnBar(s.thought.thoughtId);
+  if (!(await heldOnBar(s.thought.thoughtId))) return { ok: false, detail: "a) the bar did not take the cue in time, so the rest of this scenario was not run" };
   await closePopups();
   await p.evaluate(() => {
     location.hash = "b";
@@ -779,7 +779,7 @@ await scenario("16 another fragment is another place", async () => {
   pop = await capture(q);
   await pop.waitForSelector("#held:not([hidden])");
   const t = await state();
-  await heldOnBar(t.thought.thoughtId);
+  if (!(await heldOnBar(t.thought.thoughtId))) return { ok: false, detail: "b) the bar did not take the cue in time, so the rest of this scenario was not run" };
   await closePopups();
   const away = await newPage("/other.html?s=16b");
   const before = (await tabTargets()).length;
@@ -788,7 +788,7 @@ await scenario("16 another fragment is another place", async () => {
   const onPage = (x) => created.push(x);
   ctx.on("page", onPage);
   await press("start");
-  const back = await waitFor(() => sw(async (id) => (await chrome.tabs.get(id)).active, t.thought.tabId), 5000, 25);
+  const back = await waitFor(() => sw(async (id) => (await chrome.tabs.get(id)).active, t.thought.tabId), 10000, 25);
   const done = await waitFor(async () => (await outbox())?.heldId === null, 8000);
   await sleep(500);
   ctx.off("page", onPage);
@@ -914,12 +914,15 @@ await scenario("17 selections in frames: a same-origin (or srcdoc) frame's is th
   await closePopups();
   await reset(d);
   await d.close();
+  const top4 = probe4.threw === false ? probe4.frames.find((f) => f.frameId === 0) : undefined;
+  const opaqueTop = top4?.result?.self === "null";
   return {
     ok:
       cueShown === FRAMED && th.cue === FRAMED && onBar !== null && ib.doc?.thought?.cue === FRAMED &&
       reached && cueShown2 === "Framed notes" && th2.cue === "Framed notes" && onBar2 !== null && ib2.doc?.thought?.cue === "Framed notes" &&
       cueShown3 === INLINE && th3.cue === INLINE && onBar3 !== null && ib3.doc?.thought?.cue === INLINE &&
-      cueShown4 === SANDBOXED && th4.cue === SANDBOXED && onBar4 !== null && ib4.doc?.thought?.cue === SANDBOXED,
+      cueShown4 === SANDBOXED && th4.cue === SANDBOXED && onBar4 !== null && ib4.doc?.thought?.cue === SANDBOXED &&
+      probe4.threw === false && opaqueTop,
     detail:
       `a) popup cue "${cueShown}"; bar cue "${ib.doc?.thought?.cue}"; all-frames call (same-origin and [::1] frames): ${redact(probe)}; ` +
       `b) selection in the 127.0.0.1 frame: probe reached it: ${reached}; popup cue "${cueShown2}"; bar cue "${ib2.doc?.thought?.cue}"; all-frames call: ${redact(probe2)}; ` +

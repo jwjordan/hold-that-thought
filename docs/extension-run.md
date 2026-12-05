@@ -59,6 +59,10 @@
 | 16 | Fragment route: (a) capture on `page.html?s=16#a`, the same tab changed to `#b`, Start: a new tab opens at `...#a`, the source tab stays on `#b` and is not active, bar result `reopened`; (b) capture on `...#a`, another tab made active, Start: the same tab is active again, no tab created | pass | (b) Start to tab active: 46 ms |
 | 17 | Frames: (a) a sentence selected inside `inner.html` embedded same-origin in `frame.html` (which also embeds a frame on `[::1]`): the cue is that sentence in the popup and on the bar; (b) the same sentence selected inside `inner.html` embedded from `http://127.0.0.1:<port>` (an origin the test copy holds a host permission for), nothing selected in the top frame: the probe reached that frame, and the cue is the page title `Framed notes` in the popup and on the bar; (c) a sentence selected inside the `srcdoc` frame of `srcdoc.html`, nothing selected in the top frame: the cue is that sentence in the popup and on the bar; (d) a sentence selected on `sandboxed.html`, served with `Content-Security-Policy: sandbox allow-scripts`: the cue is that sentence in the popup and on the bar | pass (fact below) | |
 
+Scenarios 4 and 16 wait up to ten seconds for the tab to become active after Start, because a loaded machine can stall
+the headless browser for several seconds. In normal runs the tab is active in about half a second or less (the times in the
+table above).
+
 Every scenario fails when an error was seen: a `console.error` from the service worker or the popup, an uncaught
 exception or unhandled rejection in the worker (listeners added when the script instruments it), or an uncaught
 exception in the popup (`pageerror`). None was seen in this run. What the run cannot observe:
@@ -97,8 +101,9 @@ exception in the popup (`pageerror`). None was seen in this run. What the run ca
   its frame's effective origin (`self.origin`) with the text, and only frames on the top frame's origin count (the
   top frame's selection, else the first such frame's); 17b's cue was the page title, and 17c's was the sentence in
   the `srcdoc` frame. A child frame whose effective origin is opaque (`null`), such as one sandboxed without
-  `allow-same-origin`, never counts; a frame with `sandbox="allow-same-origin"` keeps its parent's origin and does
-  count. In 17d the page itself was served with `Content-Security-Policy: sandbox allow-scripts`: the call returned
+  `allow-same-origin`, never counts; a frame with `sandbox="allow-same-origin"` keeps its own origin (not its parent's),
+  so it counts only when that origin equals the top frame's non-opaque origin; a sandboxed child loaded from another host stays
+  cross-origin and never counts. In 17d the page itself was served with `Content-Security-Policy: sandbox allow-scripts`: the call returned
   frame 0 only, with `location.origin` `http://localhost:<port>`, `self.origin` `null` and the selected sentence.
   The top frame's own answer always counts, whatever its origin, so 17d's cue was the sentence; when the top frame's
   origin is opaque, no child frame counts. The fallback to a top-frame call when the all-frames call throws was not triggered
