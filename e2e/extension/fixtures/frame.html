@@ -9,10 +9,13 @@
     <p>The page around the frames.</p>
     <!-- Same origin: the activeTab grant reaches it. -->
     <iframe id="same" src="inner.html" title="Same-origin frame"></iframe>
-    <!-- Another origin ([::1], port given as ?cross=): neither the grant nor a host permission reaches it. -->
+    <!-- Another origin, port given as ?cross=: [::1] by default, which neither the grant nor a host permission
+         reaches; ?host=127.0.0.1 puts it on an origin the test copy's host permission does reach. -->
     <iframe id="cross" title="Cross-origin frame"></iframe>
     <script>
-      document.getElementById("cross").src = "http://[::1]:" + new URLSearchParams(location.search).get("cross") + "/inner.html";
+      const q = new URLSearchParams(location.search);
+      const host = q.get("host") === "127.0.0.1" ? "127.0.0.1" : "[::1]";
+      document.getElementById("cross").src = "http://" + host + ":" + q.get("cross") + "/inner.html";
     </script>
   </body>
 </html>

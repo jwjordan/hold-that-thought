@@ -184,15 +184,20 @@ export class SyncEngine {
       await this.setLink("waiting", this.deps.now());
       if (!this.revokedNoticed) {
         this.revokedNoticed = true;
-        await this.update((cur) => ({ ...cur, notice: REVOKED }));
+        // A different notice already showing is left in place.
+        await this.update((cur) => (cur.notice === null || cur.notice === REVOKED ? { ...cur, notice: REVOKED } : null));
       }
       return;
     }
     this.revokedNoticed = false;
+    // Access is back (granted again outside the popup): the revoked notice no longer applies; any other stays.
+    if (s.notice === REVOKED) await this.update((cur) => (cur.notice === REVOKED ? { ...cur, notice: null } : null));
     const read = await this.readBar(s);
     const now = this.deps.now();
     const p = plan(s, read, now, this.track);
     this.track = p.track;
+    // The bar has seen our seq: a write that failed on its response reached it, so the link is not stuck on it.
+    if (read.kind === "ok" && read.outbox.seenSeq === s.inboxSeq) this.writeFailed = false;
     await this.setLink(this.writeFailed && p.link !== "denied" ? "waiting" : p.link, now);
     if (read.kind === "unreachable" || read.kind === "denied") return;
     if (p.restore !== null) await this.runRestore(p.restore, "bar");
@@ -205,7 +210,7 @@ export class SyncEngine {
       });
     }
     const force = p.readBack && (await this.inboxIsWrong());
-    await this.flush(force, read.kind === "ok" ? read.outbox.seenSeq : null);
+    await this.flush(force, read.kind === "ok" ? read.outbox.seenSeq : null, p.link);
   }
 
   /** Reads inbox.json back: true when it is missing, invalid or not the snapshot of the current state. */
@@ -239,8 +244,11 @@ export class SyncEngine {
     });
   }
 
-  /** Writes the inbox snapshot when dirty (or forced), then marks it clean if nothing changed meanwhile. */
-  private async flush(force: boolean, barSeenSeq: number | null): Promise<void> {
+  /**
+   * Writes the inbox snapshot when dirty (or forced), then marks it clean if nothing changed meanwhile. A write that
+   * succeeds after a failed one records `link`, the round's own status, at once instead of a round later.
+   */
+  private async flush(force: boolean, barSeenSeq: number | null, link: LinkStatus): Promise<void> {
     let s = await this.update(() => null);
     if (!s.inboxDirty && !force) return;
     if (barSeenSeq !== null && barSeenSeq > s.inboxSeq && Number.isSafeInteger(barSeenSeq + 1)) {
@@ -255,7 +263,9 @@ export class SyncEngine {
       await this.setLink(r.reason === "denied" ? "denied" : "waiting", this.deps.now());
       return;
     }
+    const recovered = this.writeFailed;
     this.writeFailed = false;
+    if (recovered) await this.setLink(link, this.deps.now());
     this.deps.log("inbox written seq " + doc.seq);
     await this.update((cur) => (cur.inboxDirty && cur.inboxSeq === doc.seq ? { ...cur, inboxDirty: false } : null));
   }

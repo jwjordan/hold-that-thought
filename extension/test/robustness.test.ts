@@ -5,8 +5,8 @@ import { parseInbox, serializeInbox, serializeOutbox, type Outbox } from "../../
 import { BADGE_GREY, badgeOf } from "../src/background/badge.ts";
 import { BarClient } from "../src/background/barClient.ts";
 import type { FetchLike } from "../src/background/deps.ts";
-import { PARK_AFTER_MS, WAITING_INTERVAL_MS } from "../src/background/loop.ts";
-import { plan } from "../src/background/sync.ts";
+import { PARK_AFTER_MS, ROUND_INTERVAL_MS, WAITING_INTERVAL_MS } from "../src/background/loop.ts";
+import { inboxOf, plan, RESYNC_AFTER_MS, REVOKED } from "../src/background/sync.ts";
 import { DENIED_TEXT, describe, testText } from "../src/popup/view.ts";
 import { defaultState, type CompanionState } from "../src/shared/types.ts";
 import { Background } from "../src/background/background.ts";
@@ -537,4 +537,121 @@ test("bar client: an oversized answer to a write is an error, with no mkdir and 
   const { fetchFn, log } = streamingFetch(5, 16_384);
   assert.deepEqual(await new BarClient(fetchFn, 1000).writeInbox(cfg, "{}"), { ok: false, reason: "error" });
   assert.deepEqual(log.calls, ["POST /api/storage/write"]);
+});
+
+// --- G2: follow-up fixes ---
+
+test("G2 item 2: a repair write that fails on its response but reached the bar does not leave the link waiting", async () => {
+  const w = makeWorld();
+  openPage(w);
+  await captureAndSync(w);
+  w.actor.step();
+  // The app restarted and lost its files and memory: the outbox no longer echoes our seq; the snapshot is clean.
+  w.bar.files.delete(INBOX_PATH);
+  w.actor.reset();
+  w.actor.publish();
+  let failResponse = true;
+  let failed = 0;
+  const orig = w.bar.fetch;
+  w.deps.fetch = async (url, init) => {
+    const r = await orig(url, init);
+    if (failResponse && url.includes("/api/storage/write")) {
+      failed++;
+      return { ok: false, status: 500, headers: { get: () => null }, text: async () => '{"error":"x"}' };
+    }
+    return r;
+  };
+  w.restartWorker();
+  await w.bg.engine.round();
+  w.clock.t += RESYNC_AFTER_MS + 1000;
+  await w.bg.engine.round(); // read back: missing, so a forced write; the bar stores it but the answer is an error
+  failResponse = false;
+  assert.ok(failed > 0, "the repair write was made");
+  assert.equal(w.storage.state().inboxDirty, false);
+  assert.equal(w.storage.state().link.status, "waiting");
+  w.actor.step(); // the bar applied it and echoes our seq
+  assert.equal(w.actor.seenSeq, w.storage.state().inboxSeq);
+  await w.bg.engine.round();
+  assert.equal(w.storage.state().link.status, "ok");
+  w.scheduler.timeouts = []; // timers armed by earlier workers' loops
+  w.bg.loop.kick();
+  await settle();
+  assert.equal(w.storage.state().link.status, "ok");
+  assert.deepEqual(w.scheduler.timeouts.map((t) => t.ms), [ROUND_INTERVAL_MS], "the normal interval");
+});
+
+test("G2 item 2: the round whose write succeeds after a failure records its real link status in that round", async () => {
+  const w = makeWorld();
+  openPage(w);
+  w.actor.publish();
+  let reject = true;
+  const orig = w.bar.fetch;
+  w.deps.fetch = async (url, init) =>
+    reject && url.includes("/api/storage/write")
+      ? { ok: false, status: 500, headers: { get: () => null }, text: async () => '{"error":"x"}' }
+      : orig(url, init);
+  w.restartWorker();
+  await w.bg.handle({ type: "capture" });
+  await w.bg.engine.round();
+  assert.equal(w.storage.state().link.status, "waiting");
+  reject = false;
+  await w.bg.engine.round();
+  assert.equal(w.storage.state().inboxDirty, false);
+  assert.equal(w.storage.state().link.status, "ok", "ok in the round whose write succeeded");
+});
+
+test("G2 item 3: an inbox.json padded past INBOX_MAX_CHARS is read back as invalid and rewritten", async () => {
+  const w = makeWorld();
+  openPage(w);
+  await captureAndSync(w);
+  w.actor.step();
+  const expected = serializeInbox(inboxOf(w.storage.state()));
+  const padded = expected.slice(0, -1) + " ".repeat(1100) + "}";
+  w.bar.files.set(INBOX_PATH, padded); // the bar ignores it, so its outbox never echoes our seq
+  w.actor.reset();
+  w.actor.publish();
+  const writes = w.bar.inboxWrites.length;
+  await w.bg.engine.round();
+  w.clock.t += RESYNC_AFTER_MS + 1000;
+  await w.bg.engine.round();
+  assert.ok(w.logs.includes("inbox read back: wrong, rewriting"));
+  assert.equal(w.bar.inboxWrites.length, writes + 1);
+  assert.equal(w.bar.files.get(INBOX_PATH), expected);
+});
+
+async function revokedWorld(holdFirst = false) {
+  const w = makeWorld();
+  openPage(w);
+  const moved = new FakeBar("http://192.168.7.9:8080");
+  w.deps.fetch = moved.fetch;
+  w.restartWorker();
+  w.origins.add("http://192.168.7.9/*");
+  await w.bg.handle({ type: "setBar", address: "192.168.7.9:8080", password: "" });
+  if (holdFirst) {
+    await w.bg.handle({ type: "capture" });
+    await w.bg.engine.round();
+  }
+  w.origins.clear(); // the user removed the site access in Chrome
+  await w.bg.handle({ type: "capture" }); // with holdFirst: a pending capture and its own notice
+  await w.bg.engine.round(); // the round the capture started (the first without access)
+  await w.bg.engine.round();
+  return w;
+}
+
+test("G2 item 4: the revoked notice clears when a round finds access granted again", async () => {
+  const w = await revokedWorld();
+  assert.equal(w.storage.state().notice, REVOKED);
+  w.origins.add("http://192.168.7.9/*"); // granted again outside the popup
+  await w.bg.engine.round();
+  assert.equal(w.storage.state().notice, null);
+});
+
+test("G2 item 4: losing access leaves a different notice showing, and access returning leaves it too", async () => {
+  const w = await revokedWorld(true);
+  const other = "Already holding a thought: Keep or Replace.";
+  assert.equal(w.storage.state().notice, other);
+  assert.equal(w.storage.state().link.status, "waiting");
+  w.origins.add("http://192.168.7.9/*");
+  await w.bg.engine.round();
+  assert.equal(w.storage.state().notice, other);
 });

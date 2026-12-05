@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  CUE_MAX, deviceDataDir, isValidId, makeId, parseInbox, parseOutbox, sanitizeCue, serializeInbox, serializeOutbox,
+  CUE_MAX, deviceDataDir, ID_MAX, INBOX_MAX_CHARS, isValidId, makeId, parseInbox, parseOutbox, sanitizeCue, serializeInbox, serializeOutbox,
 } from "../shared/protocol.ts";
 import type { Inbox, Outbox } from "../shared/protocol.ts";
 
@@ -177,4 +177,21 @@ test("makeId is valid and unique over 1000 calls", () => {
 
 test("deviceDataDir", () => {
   assert.equal(deviceDataDir("app.x"), "/ext/apps_data/js_apps/app.x");
+});
+
+test("G2 item 3: inbox text over INBOX_MAX_CHARS is invalid; the largest inbox the companion writes is under it", () => {
+  assert.equal(INBOX_MAX_CHARS, 1024);
+  const id = "a".repeat(ID_MAX);
+  const largest: Inbox = {
+    v: 1, seq: Number.MAX_SAFE_INTEGER,
+    thought: { id, capturedAt: Number.MAX_SAFE_INTEGER, cue: '"'.repeat(CUE_MAX) }, // each quote is escaped: the longest JSON
+    result: { thoughtId: id, requestId: "b".repeat(ID_MAX), outcome: "reopened" },
+  };
+  const text = serializeInbox(largest);
+  assert.ok(text.length < INBOX_MAX_CHARS, "largest valid inbox is " + text.length + " characters");
+  assert.deepEqual(parseInbox(text), largest);
+  const padded = text.slice(0, -1) + " ".repeat(INBOX_MAX_CHARS + 1 - text.length) + "}";
+  assert.equal(padded.length, INBOX_MAX_CHARS + 1);
+  assert.equal(parseInbox(padded), null, "over the limit: invalid even though it would parse");
+  assert.deepEqual(parseInbox(padded.slice(0, -2) + "}"), largest, "at the limit: valid");
 });

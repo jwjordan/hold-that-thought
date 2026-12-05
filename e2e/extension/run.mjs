@@ -800,8 +800,22 @@ await scenario("16 another fragment is another place", async () => {
   };
 });
 
-await scenario("17 selection inside a same-origin frame", async () => {
+await scenario("17 selections in frames: a same-origin frame's is the cue, a cross-origin frame's never is", async () => {
   const FRAMED = "Ask Priya for the signed Q3 contract.";
+  // What the all-frames call itself returns on a tab, with the grant the popup gave.
+  const allFrames = (tabId) =>
+    sw(async (tabId) => {
+      try {
+        const r = await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, func: () => location.origin + " | " + String(getSelection()) });
+        return { threw: false, frames: r.map((x) => ({ frameId: x.frameId, result: x.result })) };
+      } catch (e) {
+        return { threw: true, error: String(e?.message ?? e) };
+      }
+    }, tabId);
+  const SITE_PORT = new URL(SITE).port;
+  const redact = (v) =>
+    JSON.stringify(v).replace(/localhost:\d+/g, "localhost:<port>").replaceAll(`[::1]:${CROSS_PORT}`, "[::1]:<port>").replaceAll(`127.0.0.1:${SITE_PORT}`, "127.0.0.1:<port>");
+  // a) the selection is in the same-origin frame; the page also embeds a frame on [::1] (no grant, no permission)
   const p = await newPage(`/frame.html?s=17&cross=${CROSS_PORT}`);
   const inner = p.frameLocator("#same").locator("#framed");
   await inner.waitFor();
@@ -814,22 +828,38 @@ await scenario("17 selection inside a same-origin frame", async () => {
   const cueShown = await pop.textContent("#cue");
   const onBar = await heldOnBar(th.thoughtId);
   const ib = await inbox();
-  // What the all-frames call itself returns on this tab, with the grant the popup just gave.
-  const probe = await sw(async (tabId) => {
-    try {
-      const r = await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, func: () => location.origin + " | " + String(getSelection()) });
-      return { threw: false, frames: r.map((x) => ({ frameId: x.frameId, result: x.result })) };
-    } catch (e) {
-      return { threw: true, error: String(e?.message ?? e) };
-    }
-  }, th.tabId);
+  const probe = await allFrames(th.tabId);
   facts.allFrames = probe;
   await closePopups();
   await reset(p);
   await p.close();
+  // b) the selection is in a frame on 127.0.0.1, an origin the test copy holds a host permission for, so Chrome
+  // injects the probe there too; the top frame has none. The cue must be the page title, not the frame's text.
+  const q = await newPage(`/frame.html?s=17b&cross=${SITE_PORT}&host=127.0.0.1`);
+  const crossInner = q.frameLocator("#cross").locator("#framed");
+  await crossInner.waitFor();
+  await q.frameLocator("#same").locator("#framed").waitFor();
+  await q.bringToFront();
+  await crossInner.selectText();
+  const pop2 = await capture(q);
+  await pop2.waitForSelector("#held:not([hidden])");
+  const th2 = (await state()).thought;
+  const cueShown2 = await pop2.textContent("#cue");
+  const onBar2 = await heldOnBar(th2.thoughtId);
+  const ib2 = await inbox();
+  const probe2 = await allFrames(th2.tabId);
+  facts.allFramesPermitted = probe2;
+  const reached = !probe2.threw && probe2.frames.some((f) => String(f.result).startsWith("http://127.0.0.1:") && String(f.result).endsWith(FRAMED));
+  await closePopups();
+  await reset(q);
+  await q.close();
   return {
-    ok: cueShown === FRAMED && th.cue === FRAMED && onBar !== null && ib.doc?.thought?.cue === FRAMED,
-    detail: `popup cue "${cueShown}"; bar cue "${ib.doc?.thought?.cue}"; all-frames call on a page with a same-origin and a cross-origin frame: ${JSON.stringify(probe).replace(/localhost:\d+/g, "localhost:<port>").replaceAll(`[::1]:${CROSS_PORT}`, "[::1]:<port>")}`,
+    ok:
+      cueShown === FRAMED && th.cue === FRAMED && onBar !== null && ib.doc?.thought?.cue === FRAMED &&
+      reached && cueShown2 === "Framed notes" && th2.cue === "Framed notes" && onBar2 !== null && ib2.doc?.thought?.cue === "Framed notes",
+    detail:
+      `a) popup cue "${cueShown}"; bar cue "${ib.doc?.thought?.cue}"; all-frames call (same-origin and [::1] frames): ${redact(probe)}; ` +
+      `b) selection in the 127.0.0.1 frame: probe reached it: ${reached}; popup cue "${cueShown2}"; bar cue "${ib2.doc?.thought?.cue}"; all-frames call: ${redact(probe2)}`,
   };
 });
 

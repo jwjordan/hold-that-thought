@@ -236,6 +236,8 @@ function withDom(active: FakeEl | null, selection: { text: string; anchor: FakeE
   const g = globalThis as Record<string, unknown>;
   const prevDoc = g.document;
   const prevWin = g.window;
+  const prevLoc = g.location;
+  g.location = { origin: "https://example.com" };
   g.document = { activeElement: active };
   g.window = {
     getSelection: () =>
@@ -248,28 +250,29 @@ function withDom(active: FakeEl | null, selection: { text: string; anchor: FakeE
   } finally {
     g.document = prevDoc;
     g.window = prevWin;
+    g.location = prevLoc;
   }
 }
 
 const body: FakeEl = { tagName: "BODY", parentElement: null, nodeType: 1 };
 
 test("probe: window selection", () => {
-  withDom(body, { text: "hello", anchor: body }, () => assert.equal(pageSelectionProbe(), "hello"));
+  withDom(body, { text: "hello", anchor: body }, () => assert.deepEqual(pageSelectionProbe(), { origin: "https://example.com", text: "hello" }));
 });
 
 test("probe: selected range of a focused textarea", () => {
   const ta: FakeEl = { tagName: "TEXTAREA", value: "abcdef", selectionStart: 1, selectionEnd: 4, parentElement: body, nodeType: 1 };
-  withDom(ta, null, () => assert.equal(pageSelectionProbe(), "bcd"));
+  withDom(ta, null, () => assert.deepEqual(pageSelectionProbe(), { origin: "https://example.com", text: "bcd" }));
 });
 
 test("probe: nothing from a focused password field", () => {
   const pw: FakeEl = { tagName: "INPUT", type: "password", value: "hunter2", selectionStart: 0, selectionEnd: 7, parentElement: body, nodeType: 1 };
-  withDom(pw, { text: "hunter2", anchor: pw }, () => assert.equal(pageSelectionProbe(), ""));
+  withDom(pw, { text: "hunter2", anchor: pw }, () => assert.equal(pageSelectionProbe().text, ""));
 });
 
 test("probe: nothing when the selection is inside a password field", () => {
   const pw: FakeEl = { tagName: "INPUT", type: "Password", parentElement: body, nodeType: 1 };
-  withDom(body, { text: "secret", anchor: pw }, () => assert.equal(pageSelectionProbe(), ""));
+  withDom(body, { text: "secret", anchor: pw }, () => assert.equal(pageSelectionProbe().text, ""));
 });
 
 test("password field: the password never becomes a cue and the held thought is unchanged", async () => {
@@ -282,20 +285,47 @@ test("password field: the password never becomes a cue and the held thought is u
   assert.equal(r.state.pending!.cue, "Sign in");
 });
 
+const O = "https://example.com";
+const at = (frameId: number, text: string, origin = O) => ({ frameId, result: { origin, text } });
+
 test("frames: the top frame's selection comes first, else the first frame that has one", () => {
-  assert.equal(pickFrameSelection([{ frameId: 0, result: "top" }, { frameId: 7, result: "inner" }]), "top");
-  assert.equal(pickFrameSelection([{ frameId: 7, result: "inner" }, { frameId: 0, result: "top" }]), "top");
-  assert.equal(pickFrameSelection([{ frameId: 0, result: "" }, { frameId: 7, result: "  " }, { frameId: 9, result: "framed" }]), "framed");
-  assert.equal(pickFrameSelection([{ frameId: 0, result: "" }, { frameId: 7, result: "" }]), "");
+  assert.equal(pickFrameSelection([at(0, "top"), at(7, "inner")]), "top");
+  assert.equal(pickFrameSelection([at(7, "inner"), at(0, "top")]), "top");
+  assert.equal(pickFrameSelection([at(0, ""), at(7, "  "), at(9, "framed")]), "framed");
+  assert.equal(pickFrameSelection([at(0, ""), at(7, "")]), "");
   assert.equal(pickFrameSelection([{ frameId: 0 }, { frameId: 7, result: 3 }]), null);
   assert.equal(pickFrameSelection([]), null);
+});
+
+test("G2 item 1: frames: only frames on the top frame's origin supply the cue", () => {
+  // Same origin: accepted.
+  assert.equal(pickFrameSelection([at(0, ""), at(4, "same origin")]), "same origin");
+  // Another origin (one the extension holds a host permission for) with a selection, none on top: ignored.
+  assert.equal(pickFrameSelection([at(0, ""), at(4, "the bar's page", "http://127.0.0.1:8641")]), "");
+  assert.equal(pickFrameSelection([at(4, "elsewhere", "http://127.0.0.1:8641"), at(0, ""), at(5, "here")]), "here");
+  // No readable origin: ignored, in a frame and on top.
+  assert.equal(pickFrameSelection([at(0, ""), { frameId: 4, result: { text: "no origin" } }, at(5, "opaque", "null")]), "");
+  assert.equal(pickFrameSelection([at(0, "top", "null"), at(4, "framed", "null")]), null);
+  // An answer without an origin (a bare string) is not trusted either.
+  assert.equal(pickFrameSelection([at(0, ""), { frameId: 4, result: "bare" }]), "");
+  // Missing top-frame result: nothing to compare with, so no frame counts.
+  assert.equal(pickFrameSelection([at(4, "framed"), at(5, "other", "http://127.0.0.1:8641")]), null);
+});
+
+test("G2 item 1: a cross-origin frame's selection does not become the cue; the title does", async () => {
+  const w = await heldWorld();
+  openPage(w, "https://example.com/framed", "Framed notes");
+  w.deps.readSelection = () =>
+    readSelectionInFrames(async () => [at(0, ""), at(3, "Text on the bar's page.", "http://127.0.0.1:8641")]);
+  const r = await w.bg.handle({ type: "capture" });
+  assert.equal(r.state.pending!.cue, "Framed notes");
 });
 
 test("frames: the probe runs in every frame; a selection inside a same-origin frame becomes the cue", async () => {
   const calls: boolean[] = [];
   const text = await readSelectionInFrames(async (allFrames) => {
     calls.push(allFrames);
-    return allFrames ? [{ frameId: 0, result: "" }, { frameId: 4, result: "Inside the frame." }] : [{ frameId: 0, result: "" }];
+    return allFrames ? [at(0, ""), at(4, "Inside the frame.")] : [at(0, "")];
   });
   assert.deepEqual(calls, [true]);
   assert.equal(text, "Inside the frame.");
@@ -306,7 +336,7 @@ test("frames: when the all-frames call throws, the top frame is read; when that 
   const text = await readSelectionInFrames(async (allFrames) => {
     calls.push(allFrames);
     if (allFrames) throw new Error("Cannot access a frame");
-    return [{ frameId: 0, result: "top only" }];
+    return [at(0, "top only")];
   });
   assert.deepEqual(calls, [true, false]);
   assert.equal(text, "top only");

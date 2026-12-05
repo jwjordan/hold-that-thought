@@ -2,7 +2,7 @@
  * The storage mailbox: polling inbox.json and writing outbox.json. Timers and requests are injected so the
  * scheduling can be tested without a device.
  */
-import { parseInbox, type Inbox } from "../../shared/protocol.ts";
+import { INBOX_MAX_CHARS, parseInbox, type Inbox } from "../../shared/protocol.ts";
 import { errorText } from "./draw.ts";
 
 export const POLL_MS = 2000;
@@ -12,11 +12,8 @@ export const POLL_BACKOFF_MS = 5000;
 export const FAST_AFTER_CHANGE_MS = 60000;
 /** Consecutive failed reads (not counting a missing file) before backing off. */
 export const BACKOFF_AFTER = 3;
-/**
- * Longest inbox text the poller parses and keeps. A full snapshot is about 500 characters; a longer file (a custom
- * writer padding it with extra keys or whitespace) is treated as invalid, so it is never held in the heap.
- */
-export const INBOX_MAX_CHARS = 1024;
+/** Longest inbox text the poller parses and keeps (the protocol's limit); a longer file is never held in the heap. */
+export { INBOX_MAX_CHARS };
 
 /** One inbox read: the text, the API's "no such file" (400), or any other failure. */
 export type ReadResult = { kind: "ok"; text: string } | { kind: "missing" } | { kind: "error" };

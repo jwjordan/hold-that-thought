@@ -10,11 +10,19 @@ export function normalizeCue(text: string): string {
   return points.length > CUE_MAX ? points.slice(0, CUE_MAX).join("").trimEnd() : flat;
 }
 
+/** What the probe answers in one frame: that frame's origin and its selected text. */
+export interface ProbeAnswer {
+  origin: string;
+  text: string;
+}
+
 /**
  * Runs inside the page via chrome.scripting.executeScript, so it must stay self-contained (no outer references).
- * Returns the selected text, or "" when there is none or it touches a password field.
+ * Returns the frame's origin with the selected text, or with "" when there is none or it touches a password field.
  */
-export function pageSelectionProbe(): string {
+export function pageSelectionProbe(): ProbeAnswer {
+  const origin = String(location.origin);
+  const answer = (text: string): ProbeAnswer => ({ origin, text });
   const LIMIT = 4000;
   const isPassword = (el: Element | null): boolean => {
     for (let e = el; e !== null; e = e.parentElement) {
@@ -26,7 +34,7 @@ export function pageSelectionProbe(): string {
     node === null ? null : node.nodeType === 1 ? (node as Element) : node.parentElement;
 
   const active = document.activeElement;
-  if (isPassword(active)) return "";
+  if (isPassword(active)) return answer("");
   if (active !== null) {
     const tag = active.tagName;
     const type = tag === "INPUT" ? String((active as HTMLInputElement).type).toLowerCase() : "";
@@ -35,16 +43,16 @@ export function pageSelectionProbe(): string {
         const field = active as HTMLInputElement | HTMLTextAreaElement;
         const start = field.selectionStart;
         const end = field.selectionEnd;
-        if (start !== null && end !== null && end > start) return field.value.slice(start, end).slice(0, LIMIT);
+        if (start !== null && end !== null && end > start) return answer(field.value.slice(start, end).slice(0, LIMIT));
       } catch {
         // Some input types do not expose a selection; fall through to the window selection.
       }
     }
   }
   const sel = window.getSelection();
-  if (sel === null || sel.rangeCount === 0) return "";
-  if (isPassword(elementOf(sel.anchorNode)) || isPassword(elementOf(sel.focusNode))) return "";
-  return sel.toString().slice(0, LIMIT);
+  if (sel === null || sel.rangeCount === 0) return answer("");
+  if (isPassword(elementOf(sel.anchorNode)) || isPassword(elementOf(sel.focusNode))) return answer("");
+  return answer(sel.toString().slice(0, LIMIT));
 }
 
 /** One frame's answer from chrome.scripting.executeScript. */
@@ -53,16 +61,29 @@ export interface FrameResult {
   result?: unknown;
 }
 
+/** A probe answer with a readable origin (not the opaque "null"), else null. */
+function answerOf(value: unknown): ProbeAnswer | null {
+  if (typeof value !== "object" || value === null) return null;
+  const { origin, text } = value as Record<string, unknown>;
+  if (typeof origin !== "string" || origin === "" || origin === "null" || typeof text !== "string") return null;
+  return { origin, text };
+}
+
 /**
- * The selection among the probe's per-frame answers: the top frame's (frameId 0) when it has one, else the first
- * frame's that has one, else "" when some frame answered with no selection, else null.
+ * The selection among the probe's per-frame answers. Only frames on the top frame's (frameId 0) origin count: Chrome
+ * also injects into frames on any origin the extension holds a host permission for, and those never supply the cue.
+ * Among them: the top frame's selection when it has one, else the first frame's that has one, else "". Null when the
+ * top frame gave no answer with a readable origin.
  */
 export function pickFrameSelection(results: readonly FrameResult[]): string | null {
-  const texts = results.filter((r): r is { frameId?: number; result: string } => typeof r.result === "string");
-  const found = (r: { result: string }): boolean => r.result.trim() !== "";
+  const top = results.map((r) => (r.frameId === 0 ? answerOf(r.result) : null)).find((a) => a !== null) ?? null;
+  if (top === null) return null;
+  const texts = results
+    .map((r) => ({ frameId: r.frameId, answer: answerOf(r.result) }))
+    .filter((r): r is { frameId: number | undefined; answer: ProbeAnswer } => r.answer !== null && r.answer.origin === top.origin);
+  const found = (r: { answer: ProbeAnswer }): boolean => r.answer.text.trim() !== "";
   const chosen = texts.find((r) => r.frameId === 0 && found(r)) ?? texts.find(found);
-  if (chosen !== undefined) return chosen.result;
-  return texts.length > 0 ? "" : null;
+  return chosen === undefined ? "" : chosen.answer.text;
 }
 
 /**

@@ -9,6 +9,11 @@ export const PROTOCOL_VERSION = 1;
 export const CUE_MAX = 240;
 /** Maximum length of a thought or request id. */
 export const ID_MAX = 40;
+/**
+ * Longest inbox.json text either side accepts. A full snapshot is about 500 characters; a longer file (a custom
+ * writer padding it with extra keys or whitespace) is invalid, so the app never holds it and the computer rewrites it.
+ */
+export const INBOX_MAX_CHARS = 1024;
 /** File written by the computer and read by the app. */
 export const INBOX_FILE = "inbox.json";
 /** File written by the app and read by the computer. */
@@ -136,8 +141,9 @@ function readRequest(value: unknown): ResumeRequest | null | undefined {
   return { thoughtId: r.thoughtId, requestId: r.requestId, at: r.at };
 }
 
-/** Parses inbox.json text. Read by the app; returns null for anything incomplete or invalid, never throws. */
+/** Parses inbox.json text. Read by the app; returns null for anything incomplete, invalid or over INBOX_MAX_CHARS, never throws. */
 export function parseInbox(text: string): Inbox | null {
+  if (text.length > INBOX_MAX_CHARS) return null;
   const o = asObject(text);
   if (o === null || o.v !== 1 || !isCount(o.seq)) return null;
   const thought = readThought(o.thought);
