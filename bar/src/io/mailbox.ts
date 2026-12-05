@@ -12,6 +12,11 @@ export const POLL_BACKOFF_MS = 5000;
 export const FAST_AFTER_CHANGE_MS = 60000;
 /** Consecutive failed reads (not counting a missing file) before backing off. */
 export const BACKOFF_AFTER = 3;
+/**
+ * Longest inbox text the poller parses and keeps. A full snapshot is about 500 characters; a longer file (a custom
+ * writer padding it with extra keys or whitespace) is treated as invalid, so it is never held in the heap.
+ */
+export const INBOX_MAX_CHARS = 1024;
 
 /** One inbox read: the text, the API's "no such file" (400), or any other failure. */
 export type ReadResult = { kind: "ok"; text: string } | { kind: "missing" } | { kind: "error" };
@@ -98,10 +103,14 @@ export function createPoller(deps: PollerDeps): Poller {
     if (stopped) return null;
     if (result.kind === "error") {
       failures++;
+      // Once, when the failures push polling into the back-off; not on every failed poll.
+      if (failures === BACKOFF_AFTER) deps.report("inbox unreadable, slowing polls");
       return null;
     }
+    if (failures >= BACKOFF_AFTER) deps.report("inbox readable again");
     failures = 0;
     if (result.kind === "missing") return null;
+    if (result.text.length > INBOX_MAX_CHARS) return null;
     const doc = parseInbox(result.text);
     if (doc === null) return null;
     if (result.text !== lastText) {

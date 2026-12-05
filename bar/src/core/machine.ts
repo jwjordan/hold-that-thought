@@ -232,16 +232,26 @@ function applyEvent(s: BarState, event: BarEvent, ctx: Ctx, f: Flags): BarState 
       return s;
     }
     case "tick": {
-      const req = s.request;
-      if (s.mode === "resuming" && req !== null && now - req.sentAt >= RESUME_TIMEOUT_MS) {
-        s.mode = "retry";
-      } else if (s.mode === "reopened" && (s.banner === null || now >= s.banner.until)) {
-        s.mode = "ready";
-        s.banner = null;
-      }
+      // step() already applied the overdue transitions; a tick only refreshes the view and the wake.
       return s;
     }
   }
+}
+
+/**
+ * Applies the time-based transitions that are due at `now`: an unanswered resume request becomes retry, an ended
+ * banner returns to ready. step() runs it before every event, so an event that arrives after a deadline but before
+ * the wake acts on the state the deadline produced. Mutates `s` (a fresh copy).
+ */
+function expire(s: BarState, now: number): BarState {
+  const req = s.request;
+  if (s.mode === "resuming" && req !== null && now - req.sentAt >= RESUME_TIMEOUT_MS) {
+    s.mode = "retry";
+  } else if (s.mode === "reopened" && (s.banner === null || now >= s.banner.until)) {
+    s.mode = "ready";
+    s.banner = null;
+  }
+  return s;
 }
 
 /** Start of the next local day after `day` ("YYYY-MM-DD"), in Unix ms; null if `day` is malformed. */
@@ -300,7 +310,7 @@ export function step(state: BarState, event: BarEvent, ctx: Ctx): StepResult {
     if (event.inbox !== null) applyInbox(s, event.inbox, ctx, f, true);
   } else {
     before = outboxOf(state, ctx);
-    s = applyEvent(normalize(state, ctx), event, ctx, f);
+    s = applyEvent(expire(normalize(state, ctx), ctx.now), event, ctx, f);
   }
 
   const effects: Effect[] = [];

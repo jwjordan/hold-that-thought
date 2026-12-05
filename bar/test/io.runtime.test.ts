@@ -393,3 +393,26 @@ test("fix 6: a throw outside the reducer is reported and the minute wake stays a
   assert.deepEqual(texts(h.draws[h.draws.length - 1]!.elements), ["HELD  2 MIN"]);
   h.rt.stop();
 });
+
+test("G1a item 1: an inbox poll landing after the resume deadline, before the wake, shows retry at once", async () => {
+  const h = harness({ inbox: () => Promise.resolve({ kind: "ok", text: INBOX }) });
+  h.rt.start();
+  await settle();
+  assert.equal(modeOf(h.rt), "held");
+  h.press("start");
+  await settle();
+  assert.equal(modeOf(h.rt), "resuming");
+  const t0 = h.t.now;
+  const drawn = h.draws.length;
+  // Polls run every second while resuming; the one at t0 + 6000 lands before the wake at t0 + 6020.
+  for (let i = 0; i < 6; i++) {
+    h.t.advance(1000);
+    await settle();
+  }
+  assert.equal(h.t.now, t0 + 6000);
+  assert.equal(modeOf(h.rt), "retry");
+  const shown = h.draws.slice(drawn).flatMap((d) => texts(d.elements));
+  assert.ok(shown.includes("Press START to retry"), shown.join(" | "));
+  assert.equal(parseOutbox(h.outbox[h.outbox.length - 1]!)?.resume, null);
+  h.rt.stop();
+});

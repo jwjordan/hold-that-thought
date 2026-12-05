@@ -702,3 +702,66 @@ test("a first document with a stale result from an earlier run, while this run's
   assert.equal(after.banner, null);
   assert.equal(after.stats.count, 0);
 });
+
+test("G1a item 1: an inbox event after the resume deadline, before the tick, still ends in retry", () => {
+  const { results } = run([
+    [T0, inbox(1, thoughtA)],
+    [T0 + 1000, START],
+    // Same thought, no result: no news except seq, arriving after the deadline and before the wake.
+    [T0 + 1000 + RESUME_TIMEOUT_MS, inbox(2, thoughtA)],
+  ]);
+  const r = results[2];
+  assert.equal(r.state.mode, "retry");
+  assert.ok(!types(r.effects).includes("persist"));
+  // One outbox: the request left the derived document and seenSeq moved.
+  assert.deepEqual(types(r.effects), ["outbox"]);
+  assert.equal(outboxes(r.effects)[0].resume, null);
+  assert.equal(outboxes(r.effects)[0].seenSeq, 2);
+  // The expired deadline is gone from the wake; the next one is the held header's minute boundary.
+  assert.equal(r.wakeAt, T0 + MIN);
+});
+
+test("G1a item 1: a reopened answer arriving after the deadline, before the tick, ends in reopened and counts once", () => {
+  const answer = inbox(2, null, { thoughtId: "tA", requestId: "id1", outcome: "reopened" });
+  const { results, state } = run([
+    [T0, inbox(1, thoughtA)],
+    [T0 + 1000, START],
+    [T0 + 1000 + RESUME_TIMEOUT_MS + 5, answer],
+    [T0 + 1000 + RESUME_TIMEOUT_MS + 500, answer],
+  ]);
+  assert.equal(results[2].state.mode, "reopened");
+  assert.deepEqual(types(results[2].effects), ["persist", "outbox"]);
+  assert.deepEqual(results[3].effects, []);
+  assert.equal(state.stats.count, 1);
+});
+
+test("G1a item 1: Start after the deadline, before the tick, acts as Start in retry: a new request id", () => {
+  const { results } = run([
+    [T0, inbox(1, thoughtA)],
+    [T0 + 1000, START],
+    [T0 + 1000 + RESUME_TIMEOUT_MS + 5, START],
+  ]);
+  const r = results[2];
+  assert.equal(r.state.mode, "resuming");
+  assert.deepEqual(r.state.request, { requestId: "id2", sentAt: T0 + 1000 + RESUME_TIMEOUT_MS + 5 });
+  assert.deepEqual(types(r.effects), ["outbox"]);
+  assert.deepEqual(outboxes(r.effects)[0].resume, { thoughtId: "tA", requestId: "id2", at: T0 + 1000 + RESUME_TIMEOUT_MS + 5 });
+});
+
+test("G1a item 1: an expired banner ends before the event: Start begins a hold, the wheel turns the activity", () => {
+  const end = T0 + MIN + BANNER_MS;
+  const start = run([[T0, START], [T0 + MIN, START], [end + 5, START]]).results[2];
+  assert.equal(start.state.mode, "held");
+  assert.equal(start.state.banner, null);
+  assert.deepEqual(start.state.held, { id: "id2", cue: "Back to: Coding", since: end + 5, linked: false });
+  assert.deepEqual(types(start.effects), ["persist", "outbox"]);
+  const wheel = run([[T0, START], [T0 + MIN, START], [end, { type: "wheel", delta: 1, pageCount: 1 }]]).results[2];
+  assert.equal(wheel.state.mode, "ready");
+  assert.equal(wheel.state.activity, 1);
+  // The banner is not in the derived document or the persisted state: nothing to write.
+  assert.deepEqual(wheel.effects, []);
+  // One millisecond earlier the banner is still up and Start only dismisses it.
+  const early = run([[T0, START], [T0 + MIN, START], [end - 1, START]]).results[2];
+  assert.equal(early.state.mode, "ready");
+  assert.equal(early.state.held, null);
+});

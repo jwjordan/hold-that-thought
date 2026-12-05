@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createOutboxWriter, createPoller, pollInterval, type ReadResult } from "../src/io/mailbox.ts";
+import { createOutboxWriter, createPoller, INBOX_MAX_CHARS, pollInterval, type ReadResult } from "../src/io/mailbox.ts";
 import type { Inbox } from "../shared/protocol.ts";
 import { deferred, FakeTimers, settle } from "./io.fakes.ts";
 
@@ -188,4 +188,54 @@ test("fix 6: a throw in onDoc or onRound is reported and polling continues", asy
   t.advance(2000);
   assert.ok(rounds > before);
   poller.stop();
+});
+
+test("G1a item 2: inbox text over INBOX_MAX_CHARS is no news and is not kept", async () => {
+  assert.equal(INBOX_MAX_CHARS, 1024);
+  const pad = (n: number) => {
+    const base = JSON.stringify({ v: 1, seq: 7, thought: null, result: null });
+    return base.slice(0, -1) + ', "x": "' + "a".repeat(n - base.length - 9) + '"}';
+  };
+  const atLimit = pad(INBOX_MAX_CHARS);
+  const over = pad(INBOX_MAX_CHARS + 1);
+  assert.equal(atLimit.length, INBOX_MAX_CHARS);
+  assert.equal(over.length, INBOX_MAX_CHARS + 1);
+  const s = setup([{ kind: "ok", text: over }, { kind: "ok", text: atLimit }]);
+  assert.equal(await s.poller.read(), null);
+  assert.equal(s.docs.length, 0);
+  assert.equal(s.poller.interval(), 2000, "not kept: no change recorded, no fast polling");
+  const doc = await s.poller.read();
+  assert.equal(doc?.seq, 7);
+  assert.equal(s.docs.length, 1);
+  assert.equal(s.poller.interval(), 1000, "a valid document at the limit is a change");
+});
+
+test("G1a item 3: entering back-off is reported once, and recovery once", async () => {
+  const reports: string[] = [];
+  const reads: ReadResult[] = [
+    { kind: "error" }, { kind: "error" }, { kind: "error" }, { kind: "error" }, { kind: "error" },
+    { kind: "ok", text: DOC }, { kind: "ok", text: DOC }, { kind: "error" },
+  ];
+  const t = new FakeTimers();
+  const poller = createPoller({
+    setTimeout: t.setTimeout, clearTimeout: t.clearTimeout, now: () => t.now, resuming: () => false,
+    read: () => Promise.resolve(reads.shift() ?? { kind: "missing" }),
+    onDoc: () => {}, onRound: () => {}, report: (m) => reports.push(m),
+  });
+  await poller.read();
+  await poller.read();
+  assert.deepEqual(reports, []);
+  await poller.read();
+  assert.equal(poller.interval(), 5000);
+  assert.equal(reports.length, 1);
+  assert.match(reports[0]!, /inbox unreadable/);
+  await poller.read();
+  await poller.read();
+  assert.equal(reports.length, 1, "not on every failed poll");
+  await poller.read();
+  assert.equal(reports.length, 2);
+  assert.match(reports[1]!, /inbox readable again/);
+  await poller.read();
+  await poller.read();
+  assert.equal(reports.length, 2, "one failure below the threshold is silent");
 });
