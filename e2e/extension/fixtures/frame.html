@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Framed notes</title>
+  </head>
+  <body>
+    <h1>Notes with embedded pages</h1>
+    <p>The page around the frames.</p>
+    <!-- Same origin: the activeTab grant reaches it. -->
+    <iframe id="same" src="inner.html" title="Same-origin frame"></iframe>
+    <!-- Another origin ([::1], port given as ?cross=): neither the grant nor a host permission reaches it. -->
+    <iframe id="cross" title="Cross-origin frame"></iframe>
+    <script>
+      document.getElementById("cross").src = "http://[::1]:" + new URLSearchParams(location.search).get("cross") + "/inner.html";
+    </script>
+  </body>
+</html>

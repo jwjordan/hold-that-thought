@@ -56,7 +56,7 @@ manifest.host_permissions.push(`${new URL(BAR).protocol}//${new URL(BAR).hostnam
 writeFileSync(join(ext, "manifest.json"), JSON.stringify(manifest, null, 2));
 
 // ---------- fixture site on http://localhost:<port> (no host permission: capture needs the activeTab grant) ----------
-const server = http.createServer((req, res) => {
+const serveFixture = (req, res) => {
   const name = new URL(req.url, "http://x").pathname.replace(/^\/+/, "") || "page.html";
   const file = join(HERE, "fixtures", name);
   if (!/^[a-z]+\.html$/.test(name) || !existsSync(file)) {
@@ -65,9 +65,14 @@ const server = http.createServer((req, res) => {
   }
   res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
   res.end(readFileSync(file));
-});
+};
+const server = http.createServer(serveFixture);
 await new Promise((ok) => server.listen(0, "127.0.0.1", ok));
 const SITE = `http://localhost:${server.address().port}`;
+// The same fixtures on [::1], another origin the extension has no permission for (scenario 17's cross-origin frame).
+const crossServer = http.createServer(serveFixture);
+await new Promise((ok) => crossServer.listen(0, "::1", ok));
+const CROSS_PORT = crossServer.address().port;
 
 // ---------- the emulated bar ----------
 const emu = (path, init) => fetch(BAR + path, { ...init, signal: AbortSignal.timeout(FETCH_MS) });
@@ -739,11 +744,101 @@ await scenario("15 hosts contacted", async () => {
   };
 });
 
+await scenario("16 another fragment is another place", async () => {
+  // a) captured on #a, the same tab moved to #b: Start opens #a in a new tab and leaves the source tab alone
+  const p = await newPage("/page.html?s=16#a");
+  await select(p, "en");
+  let pop = await capture(p);
+  await pop.waitForSelector("#held:not([hidden])");
+  const s = await state();
+  await heldOnBar(s.thought.thoughtId);
+  await closePopups();
+  await p.evaluate(() => {
+    location.hash = "b";
+  });
+  const opened = ctx.waitForEvent("page", { timeout: 6000 }).catch(() => null);
+  await press("start");
+  const np = await opened;
+  if (np) await np.waitForLoadState().catch(() => {});
+  const reopened = await waitFor(async () => {
+    const i = (await inbox()).doc;
+    return (await outbox())?.heldId === null && i?.result?.thoughtId === s.thought.thoughtId && i.result.outcome === "reopened";
+  }, 8000);
+  const newUrl = np?.url() ?? null;
+  const sourceUrl = p.url();
+  const sourceActive = await sw(async (id) => (await chrome.tabs.get(id)).active, s.thought.tabId);
+  if (np) await np.close();
+  // b) captured on #a and left there: Start focuses that tab and creates none
+  const q = await newPage("/page.html?s=16b#a");
+  await select(q, "en");
+  pop = await capture(q);
+  await pop.waitForSelector("#held:not([hidden])");
+  const t = await state();
+  await heldOnBar(t.thought.thoughtId);
+  await closePopups();
+  const away = await newPage("/other.html?s=16b");
+  const before = (await tabTargets()).length;
+  const awayActive = await sw(async (id) => (await chrome.tabs.get(id)).active, t.thought.tabId);
+  const created = [];
+  const onPage = (x) => created.push(x);
+  ctx.on("page", onPage);
+  await press("start");
+  const back = await waitFor(() => sw(async (id) => (await chrome.tabs.get(id)).active, t.thought.tabId), 5000, 25);
+  const done = await waitFor(async () => (await outbox())?.heldId === null, 8000);
+  await sleep(500);
+  ctx.off("page", onPage);
+  const after = (await tabTargets()).length;
+  for (const x of created) await x.close().catch(() => {});
+  await away.close();
+  await q.close();
+  await p.close();
+  return {
+    ok:
+      newUrl === SITE + "/page.html?s=16#a" && sourceUrl === SITE + "/page.html?s=16#b" && sourceActive === false && reopened !== null &&
+      awayActive === false && back !== null && done !== null && created.length === 0 && after === before,
+    detail: `a) new tab at ${newUrl}; source tab at ${sourceUrl}, active: ${sourceActive}; bar result reopened: ${reopened !== null}; b) source tab active after Start: ${back ? back.ms + " ms" : "no"}; tabs created: ${created.length}; tabs ${before} -> ${after}`,
+  };
+});
+
+await scenario("17 selection inside a same-origin frame", async () => {
+  const FRAMED = "Ask Priya for the signed Q3 contract.";
+  const p = await newPage(`/frame.html?s=17&cross=${CROSS_PORT}`);
+  const inner = p.frameLocator("#same").locator("#framed");
+  await inner.waitFor();
+  await p.frameLocator("#cross").locator("#framed").waitFor();
+  await p.bringToFront();
+  await inner.selectText();
+  const pop = await capture(p);
+  await pop.waitForSelector("#held:not([hidden])");
+  const th = (await state()).thought;
+  const cueShown = await pop.textContent("#cue");
+  const onBar = await heldOnBar(th.thoughtId);
+  const ib = await inbox();
+  // What the all-frames call itself returns on this tab, with the grant the popup just gave.
+  const probe = await sw(async (tabId) => {
+    try {
+      const r = await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, func: () => location.origin + " | " + String(getSelection()) });
+      return { threw: false, frames: r.map((x) => ({ frameId: x.frameId, result: x.result })) };
+    } catch (e) {
+      return { threw: true, error: String(e?.message ?? e) };
+    }
+  }, th.tabId);
+  facts.allFrames = probe;
+  await closePopups();
+  await reset(p);
+  await p.close();
+  return {
+    ok: cueShown === FRAMED && th.cue === FRAMED && onBar !== null && ib.doc?.thought?.cue === FRAMED,
+    detail: `popup cue "${cueShown}"; bar cue "${ib.doc?.thought?.cue}"; all-frames call on a page with a same-origin and a cross-origin frame: ${JSON.stringify(probe).replace(/localhost:\d+/g, "localhost:<port>").replaceAll(`[::1]:${CROSS_PORT}`, "[::1]:<port>")}`,
+  };
+});
+
 if (process.env.HTT_FACTS) writeFileSync(process.env.HTT_FACTS, JSON.stringify(facts, null, 2));
 console.log(`browser ${ctx.browser()?.version()}; capture via Extensions.triggerAction on the tab, then a click on Hold this page`);
 await b2?.close().catch(() => {});
 await ctx.close().catch(() => {});
 server.close();
+crossServer.close();
 if ((await running().catch(() => null)) === null) {
   try {
     appRun();

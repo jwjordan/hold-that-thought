@@ -9,7 +9,8 @@ the bar with a made-up extension `Origin` and stops at once with one line if the
 origin needs no key. The test copy's manifest also gets a host permission for `HTT_BAR`'s scheme and host (any port).
 Screenshots: none by default. `HTT_SHOTS=<folder>` writes the popup screenshots there; to refresh the README's
 screenshots deliberately, run with `HTT_SHOTS=docs/screens` from the repository root and review the diff.
-`HTT_FACTS=<file>` writes the observed facts as JSON. Fixture pages are served on `localhost`.
+`HTT_FACTS=<file>` writes the observed facts as JSON. Fixture pages are served on `localhost`, and again on
+`[::1]` for the cross-origin frame of scenario 17 (an origin the extension has no grant or permission for).
 Each scenario asserts what its line in `docs/extension-run.md` says, and fails on a worker or popup error.
 Requests have a 5 s timeout and `busy-cli` and the build a 30 s one; the temporary folder is removed on every exit.
 It stops and starts the bar app (scenario 8) and writes the bar's `inbox.json`; it exits non-zero when a scenario fails.

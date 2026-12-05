@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -33,5 +33,25 @@ test("the build gives a valid manifest whose referenced files all exist", () => 
     }
   } finally {
     rmSync(out, { recursive: true, force: true });
+  }
+});
+
+test("the build refuses a custom destination that is a file or a folder with something in it, and deletes nothing", () => {
+  const dir = mkdtempSync(join(tmpdir(), "htt-dest-"));
+  try {
+    writeFileSync(join(dir, "keep.txt"), "mine");
+    const file = join(dir, "keep.txt");
+    for (const dest of [dir, file]) {
+      const r = spawnSync(process.execPath, [join(root, "scripts/build.ts"), dest], { cwd: root, encoding: "utf8" });
+      assert.notEqual(r.status, 0, dest);
+      assert.equal(r.stderr.trim().split("\n").length, 1, "one line: " + r.stderr);
+      assert.deepEqual(readdirSync(dir), ["keep.txt"]);
+      assert.equal(readFileSync(file, "utf8"), "mine");
+    }
+    const fresh = join(dir, "new-out");
+    execFileSync(process.execPath, [join(root, "scripts/build.ts"), fresh], { cwd: root, stdio: "pipe" });
+    assert.ok(existsSync(join(fresh, "manifest.json")), "a destination that does not exist yet is built");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

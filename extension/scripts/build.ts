@@ -3,14 +3,24 @@
  * background.js (ES module), popup.js, popup.html, popup.css, manifest.json and icons/.
  */
 import { build } from "esbuild";
-import { cpSync, mkdirSync, rmSync } from "node:fs";
+import { cpSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const out = resolve(process.argv[2] ?? join(root, "dist"));
+const custom = process.argv[2];
+const out = resolve(custom ?? join(root, "dist"));
 
-rmSync(out, { recursive: true, force: true });
+if (custom === undefined) {
+  rmSync(out, { recursive: true, force: true });
+} else {
+  // A folder given on the command line is never deleted: it must not exist yet or be empty.
+  const st = statSync(out, { throwIfNoEntry: false });
+  if (st !== undefined && (!st.isDirectory() || readdirSync(out).length > 0)) {
+    console.error("not built: " + out + " exists and is not an empty folder");
+    process.exit(1);
+  }
+}
 mkdirSync(out, { recursive: true });
 
 const common = {

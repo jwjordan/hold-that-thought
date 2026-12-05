@@ -140,7 +140,7 @@ function browserWith(tabUrl: string | undefined) {
 }
 
 test("restore: live tab with the same URL is focused, not reopened", async () => {
-  const { b, win, tab, deps } = browserWith("https://example.com/a");
+  const { b, win, tab, deps } = browserWith(rec.url);
   assert.equal(await restore({ ...rec, tabId: tab, windowId: win }, deps), "reopened");
   assert.deepEqual(b.focusCalls, [win]);
   assert.deepEqual(b.activateCalls, [tab]);
@@ -172,7 +172,7 @@ test("restore: no normal window opens a new window", async () => {
 });
 
 test("restore: another session never uses the saved ids", async () => {
-  const { b, win, tab, deps } = browserWith("https://example.com/a");
+  const { b, win, tab, deps } = browserWith(rec.url);
   b.sessionId = "s2";
   assert.equal(await restore({ ...rec, tabId: tab, windowId: win }, deps), "reopened");
   assert.equal(b.activateCalls.length, 0);
@@ -180,7 +180,7 @@ test("restore: another session never uses the saved ids", async () => {
 });
 
 test("restore: a thrown error is retry", async () => {
-  const { b, win, tab, deps } = browserWith("https://example.com/a");
+  const { b, win, tab, deps } = browserWith(rec.url);
   b.failOn.add("tabs.update");
   assert.equal(await restore({ ...rec, tabId: tab, windowId: win }, deps), "retry");
   b.failOn.clear();

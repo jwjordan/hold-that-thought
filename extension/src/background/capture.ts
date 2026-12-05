@@ -47,6 +47,38 @@ export function pageSelectionProbe(): string {
   return sel.toString().slice(0, LIMIT);
 }
 
+/** One frame's answer from chrome.scripting.executeScript. */
+export interface FrameResult {
+  frameId?: number;
+  result?: unknown;
+}
+
+/**
+ * The selection among the probe's per-frame answers: the top frame's (frameId 0) when it has one, else the first
+ * frame's that has one, else "" when some frame answered with no selection, else null.
+ */
+export function pickFrameSelection(results: readonly FrameResult[]): string | null {
+  const texts = results.filter((r): r is { frameId?: number; result: string } => typeof r.result === "string");
+  const found = (r: { result: string }): boolean => r.result.trim() !== "";
+  const chosen = texts.find((r) => r.frameId === 0 && found(r)) ?? texts.find(found);
+  if (chosen !== undefined) return chosen.result;
+  return texts.length > 0 ? "" : null;
+}
+
+/**
+ * Runs the probe in every frame the grant reaches (`run(true)`); when that call throws, in the top frame only
+ * (`run(false)`). Throws when that throws too (the caller then falls back to the title).
+ */
+export async function readSelectionInFrames(run: (allFrames: boolean) => Promise<readonly FrameResult[]>): Promise<string | null> {
+  let results: readonly FrameResult[];
+  try {
+    results = await run(true);
+  } catch {
+    results = await run(false);
+  }
+  return pickFrameSelection(results);
+}
+
 /** The cue, on the bar and in the popup, when there is neither a selection nor a usable title. */
 export const SAVED_PAGE = "Saved page";
 

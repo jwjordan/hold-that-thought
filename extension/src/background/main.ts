@@ -2,7 +2,7 @@
 import { makeId } from "../../../bar/shared/protocol.ts";
 import type { Request } from "../shared/types.ts";
 import { Background } from "./background.ts";
-import { pageSelectionProbe } from "./capture.ts";
+import { pageSelectionProbe, readSelectionInFrames } from "./capture.ts";
 import type { Deps, TabInfo } from "./deps.ts";
 
 const ALARM = "hold-that-thought-loop";
@@ -61,11 +61,8 @@ const deps: Deps = {
     const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
     return (tab as TabInfo | undefined) ?? null;
   },
-  readSelection: async (tabId) => {
-    const results = await chrome.scripting.executeScript({ target: { tabId }, func: pageSelectionProbe });
-    const value = results[0]?.result;
-    return typeof value === "string" ? value : null;
-  },
+  readSelection: (tabId) =>
+    readSelectionInFrames((allFrames) => chrome.scripting.executeScript({ target: { tabId, allFrames }, func: pageSelectionProbe })),
   log: (message) => console.info("[hold-that-thought] " + message),
   scheduler: {
     setTimeout: (fn, ms) => setTimeout(fn, ms),

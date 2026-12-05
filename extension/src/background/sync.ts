@@ -1,9 +1,12 @@
 import { parseInbox, serializeInbox, type Inbox, type Outbox, type ResumeRequest } from "../../../bar/shared/protocol.ts";
 import type { CompanionState, LinkStatus, Outcome } from "../shared/types.ts";
-import type { BarClient } from "./barClient.ts";
+import { permissionPattern, type BarClient } from "./barClient.ts";
 import type { Deps } from "./deps.ts";
 import { restore } from "./restore.ts";
 import type { Store } from "./store.ts";
+
+/** The answer when Chrome no longer holds the host permission for the saved address (Test connection, rounds). */
+export const REVOKED = "Chrome no longer allows this address. Save it again to grant access.";
 
 /** How long the outbox may show a seenSeq other than ours before inbox.json is read back and checked. */
 export const RESYNC_AFTER_MS = 5000;
@@ -134,6 +137,10 @@ export class SyncEngine {
   private inFlight = false;
   private track: Track = NO_TRACK;
   private running: Promise<void> | null = null;
+  /** The last inbox write failed: the link reads waiting until a write succeeds. */
+  private writeFailed = false;
+  /** The revoked notice was set for the current loss of access; it is set once, not every round. */
+  private revokedNoticed = false;
 
   constructor(deps: Deps, store: Store, bar: BarClient) {
     this.deps = deps;
@@ -171,11 +178,22 @@ export class SyncEngine {
   private async doRound(): Promise<void> {
     const s = await this.update(() => null);
     if (s.thought === null && !s.inboxDirty && s.restoring === null) return;
+    const pattern = permissionPattern(s.bar.address);
+    if (pattern !== null && !(await this.deps.hasOrigin(pattern))) {
+      // Access to this address was revoked in Chrome: no request; the snapshot stays pending.
+      await this.setLink("waiting", this.deps.now());
+      if (!this.revokedNoticed) {
+        this.revokedNoticed = true;
+        await this.update((cur) => ({ ...cur, notice: REVOKED }));
+      }
+      return;
+    }
+    this.revokedNoticed = false;
     const read = await this.readBar(s);
     const now = this.deps.now();
     const p = plan(s, read, now, this.track);
     this.track = p.track;
-    await this.setLink(p.link, now);
+    await this.setLink(this.writeFailed && p.link !== "denied" ? "waiting" : p.link, now);
     if (read.kind === "unreachable" || read.kind === "denied") return;
     if (p.restore !== null) await this.runRestore(p.restore, "bar");
     if (p.dismiss && read.kind === "ok") {
@@ -233,10 +251,11 @@ export class SyncEngine {
     const r = await this.bar.writeInbox(s.bar, serializeInbox(doc));
     if (!r.ok) {
       this.deps.log("inbox write failed: " + r.reason);
-      if (r.reason === "unreachable") await this.setLink("waiting", this.deps.now());
-      if (r.reason === "denied") await this.setLink("denied", this.deps.now());
+      this.writeFailed = true;
+      await this.setLink(r.reason === "denied" ? "denied" : "waiting", this.deps.now());
       return;
     }
+    this.writeFailed = false;
     this.deps.log("inbox written seq " + doc.seq);
     await this.update((cur) => (cur.inboxDirty && cur.inboxSeq === doc.seq ? { ...cur, inboxDirty: false } : null));
   }

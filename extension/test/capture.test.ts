@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { normalizeCue, pageSelectionProbe, SAVED_PAGE, usableTitle } from "../src/background/capture.ts";
+import { normalizeCue, pageSelectionProbe, pickFrameSelection, readSelectionInFrames, SAVED_PAGE, usableTitle } from "../src/background/capture.ts";
 import { captureAndSync, makeWorld, openPage } from "./fakes.ts";
 
 test("capture with a selection uses the selection as the cue", async () => {
@@ -280,4 +280,37 @@ test("password field: the password never becomes a cue and the held thought is u
   const r = await w.bg.handle({ type: "capture" });
   assert.deepEqual(r.state.thought, before.thought);
   assert.equal(r.state.pending!.cue, "Sign in");
+});
+
+test("frames: the top frame's selection comes first, else the first frame that has one", () => {
+  assert.equal(pickFrameSelection([{ frameId: 0, result: "top" }, { frameId: 7, result: "inner" }]), "top");
+  assert.equal(pickFrameSelection([{ frameId: 7, result: "inner" }, { frameId: 0, result: "top" }]), "top");
+  assert.equal(pickFrameSelection([{ frameId: 0, result: "" }, { frameId: 7, result: "  " }, { frameId: 9, result: "framed" }]), "framed");
+  assert.equal(pickFrameSelection([{ frameId: 0, result: "" }, { frameId: 7, result: "" }]), "");
+  assert.equal(pickFrameSelection([{ frameId: 0 }, { frameId: 7, result: 3 }]), null);
+  assert.equal(pickFrameSelection([]), null);
+});
+
+test("frames: the probe runs in every frame; a selection inside a same-origin frame becomes the cue", async () => {
+  const calls: boolean[] = [];
+  const text = await readSelectionInFrames(async (allFrames) => {
+    calls.push(allFrames);
+    return allFrames ? [{ frameId: 0, result: "" }, { frameId: 4, result: "Inside the frame." }] : [{ frameId: 0, result: "" }];
+  });
+  assert.deepEqual(calls, [true]);
+  assert.equal(text, "Inside the frame.");
+});
+
+test("frames: when the all-frames call throws, the top frame is read; when that throws too, the caller falls back to the title", async () => {
+  const calls: boolean[] = [];
+  const text = await readSelectionInFrames(async (allFrames) => {
+    calls.push(allFrames);
+    if (allFrames) throw new Error("Cannot access a frame");
+    return [{ frameId: 0, result: "top only" }];
+  });
+  assert.deepEqual(calls, [true, false]);
+  assert.equal(text, "top only");
+  await assert.rejects(readSelectionInFrames(async () => {
+    throw new Error("Cannot access contents of the page");
+  }));
 });

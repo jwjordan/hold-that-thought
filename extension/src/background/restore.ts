@@ -2,14 +2,10 @@ import type { Outcome } from "../shared/types.ts";
 import type { ThoughtRecord } from "../shared/types.ts";
 import type { RestoreDeps, TabInfo } from "./deps.ts";
 
-function withoutFragment(url: string): string {
-  const i = url.indexOf("#");
-  return i < 0 ? url : url.slice(0, i);
-}
-
 /**
- * Brings the saved place back. Focuses the live tab when it still shows the saved URL; otherwise opens the URL in
- * a new tab (never navigating an existing one). `reopened` only when that worked; any thrown error is `retry`.
+ * Brings the saved place back. Focuses the live tab when it still shows the saved URL exactly, fragment included
+ * (sites that route by `#` show another place under another fragment); otherwise opens the URL in a new tab (never
+ * navigating an existing one). `reopened` only when that worked; any thrown error is `retry`.
  */
 export async function restore(record: ThoughtRecord, deps: RestoreDeps): Promise<Outcome> {
   try {
@@ -26,7 +22,7 @@ export async function restore(record: ThoughtRecord, deps: RestoreDeps): Promise
         tab.id !== undefined &&
         typeof tab.url === "string" &&
         tab.url !== "" &&
-        withoutFragment(tab.url) === withoutFragment(record.url)
+        tab.url === record.url
       ) {
         await deps.windows.update(tab.windowId, { focused: true });
         await deps.tabs.update(tab.id, { active: true });

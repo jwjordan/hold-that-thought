@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { parseInbox, serializeOutbox } from "../../bar/shared/protocol.ts";
+import { REVOKED } from "../src/background/background.ts";
+import { roundInterval, WAITING_INTERVAL_MS } from "../src/background/loop.ts";
 import { RESYNC_AFTER_MS } from "../src/background/sync.ts";
+import { STATE_KEY } from "../src/shared/types.ts";
 import { captureAndSync, FakeBar, INBOX_PATH, makeWorld, openPage, OUTBOX_PATH, type World } from "./fakes.ts";
 
 function inbox(w: World) {
@@ -125,11 +128,25 @@ for (const variant of ["closed", "navigated", "restarted"] as const) {
   });
 }
 
-test("5b. the fragment is ignored when matching the live tab", async () => {
+test("5b. another fragment is another place: a new tab opens at the saved address; the source tab is untouched", async () => {
   const w = makeWorld();
-  const tabId = openPage(w, "https://example.com/doc#part");
+  const tabId = openPage(w, "https://mail.example.com/#inbox/thread-a");
   await captureAndSync(w);
-  w.browser.tabs.get(tabId)!.url = "https://example.com/doc#other";
+  w.browser.tabs.get(tabId)!.url = "https://mail.example.com/#inbox/thread-b";
+  const before = structuredClone(w.browser.tabs.get(tabId));
+  w.actor.pressStart();
+  await w.bg.engine.round();
+  assert.deepEqual(w.browser.created.map((c) => c.url), ["https://mail.example.com/#inbox/thread-a"]);
+  assert.equal(w.browser.activateCalls.length, 0);
+  assert.equal(w.browser.navigations, 0);
+  assert.deepEqual(w.browser.tabs.get(tabId), before, "source tab unchanged");
+  assert.equal(inbox(w)!.result!.outcome, "reopened");
+});
+
+test("5c. the same address with the same fragment focuses the live tab", async () => {
+  const w = makeWorld();
+  const tabId = openPage(w, "https://mail.example.com/#inbox/thread-a");
+  await captureAndSync(w);
   w.actor.pressStart();
   await w.bg.engine.round();
   assert.equal(w.browser.created.length, 0);
@@ -493,6 +510,128 @@ test("Forget while unreachable, then Save the bar's new address: the clear is de
   assert.equal(inbox(w)!.thought, null);
   assert.equal(w.actor.held, null, "the bar there is back to ready");
   assert.equal(w.storage.state().inboxDirty, false);
+});
+
+test("Forget, then Save another address while the clear is being written to the old one: the clear still reaches the new address", async () => {
+  const w = makeWorld();
+  openPage(w);
+  await captureAndSync(w);
+  await w.bg.handle({ type: "forget" });
+  const moved = new FakeBar("http://192.168.7.9:8080");
+  let release: () => void = () => {};
+  const gate = new Promise<void>((r) => (release = r));
+  let held = false;
+  const old = w.bar.fetch;
+  w.deps.fetch = async (url, init) => {
+    if (new URL(url).origin === new URL(moved.base).origin) return moved.fetch(url, init);
+    if (url.includes("/api/storage/write") && !held) {
+      held = true;
+      await gate; // the old bar's write is in flight while the address changes
+    }
+    return old(url, init);
+  };
+  w.restartWorker();
+  w.origins.add("http://192.168.7.9/*");
+  const round = w.bg.engine.round();
+  for (let i = 0; i < 20 && !held; i++) await new Promise((r) => setImmediate(r));
+  assert.equal(held, true);
+  const set = await w.bg.handle({ type: "setBar", address: "192.168.7.9:8080", password: "" });
+  assert.equal(set.ok, true);
+  release();
+  await round;
+  assert.equal(w.storage.state().inboxDirty, true, "the old bar's acknowledgement does not mark the clear sent");
+  await w.bg.engine.round();
+  assert.equal(moved.inboxWrites.length, 1);
+  assert.equal(parseInbox(moved.inboxWrites[0]!)!.thought, null);
+  assert.equal(w.storage.state().inboxDirty, false);
+});
+
+test("Save another address with nothing held and a clean snapshot writes nothing", async () => {
+  const w = makeWorld();
+  const moved = new FakeBar("http://192.168.7.9:8080");
+  w.deps.fetch = moved.fetch;
+  w.restartWorker();
+  w.origins.add("http://192.168.7.9/*");
+  const seq = (await w.bg.handle({ type: "getState" })).state.inboxSeq;
+  const set = await w.bg.handle({ type: "setBar", address: "192.168.7.9:8080", password: "" });
+  assert.equal(set.ok, true);
+  assert.equal(set.state.inboxDirty, false);
+  assert.equal(set.state.inboxSeq, seq);
+  await w.bg.engine.round();
+  assert.equal(moved.requests.length, 0);
+});
+
+test("access to a custom address revoked in Chrome: rounds make no request, say waiting once, keep the thought pending", async () => {
+  const w = makeWorld();
+  openPage(w);
+  const moved = new FakeBar("http://192.168.7.9:8080");
+  w.deps.fetch = moved.fetch;
+  w.restartWorker();
+  w.origins.add("http://192.168.7.9/*");
+  await w.bg.handle({ type: "setBar", address: "192.168.7.9:8080", password: "" });
+  w.origins.clear(); // the user removed the site access in Chrome
+  await w.bg.handle({ type: "capture" });
+  await w.bg.engine.round();
+  await w.bg.engine.round();
+  assert.equal(moved.requests.length, 0, "no request to an address Chrome no longer allows");
+  const s = w.storage.state();
+  assert.equal(s.link.status, "waiting");
+  assert.equal(s.notice, REVOKED);
+  assert.equal(s.inboxDirty, true);
+  assert.ok(s.thought !== null);
+  w.storage.data.set(STATE_KEY, { ...s, notice: null }); // the user read it; it is not set again
+  await w.bg.engine.round();
+  assert.equal(w.storage.state().notice, null);
+  assert.equal(moved.requests.length, 0);
+  assert.equal(roundInterval(w.storage.state().link.status), WAITING_INTERVAL_MS);
+  w.origins.add("http://192.168.7.9/*");
+  moved.files = w.bar.files;
+  moved.dirs = w.bar.dirs;
+  await w.bg.engine.round();
+  assert.ok(moved.inboxWrites.length > 0, "rounds resume once access is back");
+});
+
+test("the default USB address needs no permission check", async () => {
+  const w = makeWorld();
+  openPage(w);
+  let asked = 0;
+  w.deps.hasOrigin = async () => {
+    asked++;
+    return false;
+  };
+  w.restartWorker();
+  await w.bg.handle({ type: "capture" });
+  await w.bg.engine.round();
+  assert.equal(asked, 0);
+  assert.equal(w.bar.inboxWrites.length, 1);
+});
+
+test("a rejected inbox write is not reported as on the bar: waiting, slow rounds, ok again after a good write", async () => {
+  const w = makeWorld();
+  openPage(w);
+  w.actor.publish();
+  let reject = true;
+  const orig = w.bar.fetch;
+  w.deps.fetch = async (url, init) => {
+    if (reject && url.includes("/api/storage/write")) {
+      return { ok: false, status: 500, headers: { get: () => null }, text: async () => '{"error":"x"}' };
+    }
+    return orig(url, init);
+  };
+  w.restartWorker();
+  await w.bg.handle({ type: "capture" });
+  await w.bg.engine.round();
+  assert.equal(w.storage.state().inboxDirty, true);
+  assert.equal(w.storage.state().link.status, "waiting");
+  await w.bg.engine.round(); // the outbox still reads fine
+  assert.equal(w.storage.state().link.status, "waiting");
+  assert.equal(roundInterval(w.storage.state().link.status), WAITING_INTERVAL_MS);
+  reject = false;
+  await w.bg.engine.round();
+  assert.equal(w.storage.state().inboxDirty, false);
+  w.actor.step();
+  await w.bg.engine.round();
+  assert.equal(w.storage.state().link.status, "ok");
 });
 
 test("Forget while unreachable, then Save the same address with a new password: the clear is delivered", async () => {

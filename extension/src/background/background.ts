@@ -5,10 +5,9 @@ import { captureFromTab } from "./capture.ts";
 import type { Deps } from "./deps.ts";
 import { Loop, PARK_AFTER_MS, roundInterval, type Next } from "./loop.ts";
 import { Store } from "./store.ts";
-import { bumped, SyncEngine } from "./sync.ts";
+import { bumped, REVOKED, SyncEngine } from "./sync.ts";
 
-/** The Test connection answer when Chrome no longer holds the host permission for the saved address. */
-export const REVOKED = "Chrome no longer allows this address. Save it again to grant access.";
+export { REVOKED } from "./sync.ts";
 
 /** Everything one service worker runs. Built from Deps only, so tests start as many "workers" as they like. */
 export class Background {
@@ -151,9 +150,11 @@ export class Background {
         // address and password, so another companion's thought on that bar stays. A clear not yet written
         // (inboxDirty) is kept: it is pending only while the bar is unreachable, which is when the owner edits the
         // address of that same bar (USB to Wi-Fi, a new DHCP address), so it goes to the address now saved.
+        // A pending clear sent to another address gets a new seq, so the acknowledgement of a write still in flight
+        // to the old address cannot mark it sent.
         const bar = { address, password: req.password };
         await this.engine.update((s) =>
-          s.thought === null
+          s.thought === null && !(s.inboxDirty && s.bar.address !== address)
             ? { ...s, bar, notice: null }
             : bumped(s, { bar, notice: null }),
         );

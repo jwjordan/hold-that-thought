@@ -1,6 +1,6 @@
 # Companion in a real browser: run record
 
-- Date: 2026-12-03.
+- Date: 2026-12-05 (scenarios 16 and 17 added; the run before was on 2026-12-03).
 - Browser: Playwright's Chromium (Chrome for Testing) 156.0.8078.4, build `chromium-1248`, new headless mode
   (`channel: "chromium"`). Playwright 1.64.1. Node 24.
 - Bar: the bar app on the BUSY Bar Emulator at `http://127.0.0.1:8641`, firmware 1.5.1.
@@ -10,7 +10,9 @@
   first asks the bar with a made-up extension `Origin`; if the bar refuses it (this emulator answers 403), the script
   stops at once with one line saying what the key is for.
 - Fixture pages: `e2e/extension/fixtures/`, served on `http://localhost:<port>`. The extension has no host
-  permission there, so it can read a fixture tab only through the `activeTab` grant.
+  permission there, so it can read a fixture tab only through the `activeTab` grant. The same files are also served
+  on `http://[::1]:<other port>`, used only as scenario 17's cross-origin frame: neither the grant nor a host
+  permission reaches that origin (`127.0.0.1` would not do: the test copy holds `http://127.0.0.1/*`).
 - Script: `e2e/extension/run.mjs` (see `e2e/extension/README.md`).
 
 ## How capture was triggered
@@ -34,20 +36,22 @@
 |---|---|---|---|
 | 1 | Fresh profile: no worker error seen, `hold-that-thought` reported with a non-empty shortcut, popup Ready | pass | |
 | 2 | Save `HTT_BAR`; Test connection says connected | pass | |
-| 3 | Capture a selection; bar holds it; inbox has the cue and no address | pass | capture to bar: 749 ms |
-| 4 | Start on the bar: original tab active, window focused, no new tab, outbox `heldId: null`, popup Ready, no badge | pass | Start to tab active: 769 ms |
+| 3 | Capture a selection; bar holds it; inbox has the cue and no address | pass | capture to bar: 1180 ms |
+| 4 | Start on the bar: original tab active, window focused, no new tab, outbox `heldId: null`, popup Ready, no badge | pass | Start to tab active: 571 ms |
 | 5 | No selection: cue is the title; page without `<title>`: cue `Saved page`, no address in inbox | pass | |
 | 6a | Source tab closed, Start: saved address opens in a new tab; no other tab navigated | pass | |
 | 6b | Source tab navigated to another fixture page, Start: a new tab opens at the saved address; the navigated tab is not active and still on the other page | pass | |
 | 7 | Start pressed twice within a second (source tab closed, so each restore would open a tab) | pass: 1 tab | |
-| 8 | Bar app stopped, capture: popup says to open the app, badge grey; app started: cue on the bar without a second capture | pass | app start to bar holding the cue: 318 ms |
+| 8 | Bar app stopped, capture: popup says to open the app, badge grey; app started: cue on the bar without a second capture | pass | app start to bar holding the cue: 320 ms |
 | 9 | Second capture while holding: Keep, then Replace; bar shows the new cue | pass | |
-| 10 | Forget clears the bar; a long press on the bar clears the popup's thought | pass | Forget to bar clear: 368 ms; long press to popup clear: 479 ms |
+| 10 | Forget clears the bar; a long press on the bar clears the popup's thought | pass | Forget to bar clear: 367 ms; long press to popup clear: 481 ms |
 | 11 | Capture on `chrome://version`: refused with the notice, held thought untouched | pass | |
 | 12 | Browser closed with a thought held, same profile reopened, Start: saved address opens; bar result `reopened` | pass | |
 | 13 | Enter in the address field: (a) a typed password is saved with the same bar's address; (b) with the password untouched and the address changed to another origin, the saved password is empty and `change` came before `submit` | pass (fact below) | |
 | 14 | Cyrillic selection: bar cue equals the expected transliteration; Chinese selection: bar cue equals the page title, popup keeps the Chinese text | pass (fact below) | |
-| 15 | Hosts contacted (the worker's `fetch` is wrapped again whenever a new worker appears) | pass | |
+| 15 | Hosts contacted (the worker's `fetch` is wrapped again whenever a new worker appears); covers scenarios 1 to 14 | pass | |
+| 16 | Fragment route: (a) capture on `page.html?s=16#a`, the same tab changed to `#b`, Start: a new tab opens at `...#a`, the source tab stays on `#b` and is not active, bar result `reopened`; (b) capture on `...#a`, another tab made active, Start: the same tab is active again, no tab created | pass | (b) Start to tab active: 277 ms |
+| 17 | Same-origin frame: a sentence selected inside `inner.html` embedded in `frame.html` (which also embeds a cross-origin frame): the cue is that sentence in the popup and on the bar | pass (fact below) | |
 
 Every scenario fails when an error was seen: a `console.error` from the service worker or the popup, an uncaught
 exception or unhandled rejection in the worker (listeners added when the script instruments it), or an uncaught
@@ -75,6 +79,15 @@ exception in the popup (`pageerror`). None was seen in this run. What the run ca
   the password field left alone and the address changed to `http://127.0.0.1:8649` (another origin), the saved
   password was `""`: the `change` handler had emptied the field before Save read it.
 
+- Scenario 17: `chrome.scripting.executeScript({ target: { tabId, allFrames: true } })`, called by the worker on
+  `frame.html` with the `activeTab` grant, did not throw although one frame (`http://[::1]:<port>`) was out of reach.
+  It returned one result per frame it could reach and silently left the other out: frame 0
+  (`http://localhost:<port>`, empty selection) and the same-origin frame (`http://localhost:<port>`, the selected
+  sentence). In an earlier attempt the cross-origin frame was on `http://127.0.0.1:<port>`, which the test copy's
+  host permission covers; it was then included in the results. The companion's code follows this: it takes the top
+  frame's selection, else the first frame's; the fallback to a top-frame call when the all-frames call throws was
+  not triggered in this run.
+
 ## Other facts recorded
 
 - Scenario 14: Cyrillic selection: popup cue `Проверить продления на Западе до пересмотра третьего квартала.`, bar cue
@@ -95,7 +108,8 @@ exception in the popup (`pageerror`). None was seen in this run. What the run ca
 
 ## Defects
 
-None in the companion. No change was made under `extension/`. Three findings are not defects:
+None found by this run. Scenarios 16 and 17 check fixes made before it (fragment routes, selections in frames).
+Three findings are not defects:
 
 - The popup offers Hold this page only when nothing is held. A second capture (Keep or Replace) and a capture
   attempt on a `chrome://` page while holding can only come from the shortcut. This is the current design, so it
