@@ -314,7 +314,8 @@ test("G2 item 1: frames: only frames on the top frame's origin supply the cue", 
   assert.equal(pickFrameSelection([at(4, "elsewhere", "http://127.0.0.1:8641"), at(0, ""), at(5, "here")]), "here");
   // No readable origin: ignored, in a frame and on top.
   assert.equal(pickFrameSelection([at(0, ""), { frameId: 4, result: { text: "no origin" } }, at(5, "opaque", "null")]), "");
-  assert.equal(pickFrameSelection([at(0, "top", "null"), at(4, "framed", "null")]), null);
+  // An opaque top frame's own selection counts (item J1 below); the opaque frame beside it does not.
+  assert.equal(pickFrameSelection([at(0, "top", "null"), at(4, "framed", "null")]), "top");
   // An answer without an origin (a bare string) is not trusted either.
   assert.equal(pickFrameSelection([at(0, ""), { frameId: 4, result: "bare" }]), "");
   // Missing top-frame result: nothing to compare with, so no frame counts.
@@ -366,4 +367,20 @@ test("H item 1: a sandboxed frame (effective origin null) is still rejected", ()
   withDom(body, { text: "Sandboxed text.", anchor: body }, () => (inner = pageSelectionProbe()), { location: O, self: "null" });
   assert.deepEqual(inner, { origin: "null", text: "Sandboxed text." });
   assert.equal(pickFrameSelection([at(0, ""), { frameId: 6, result: inner }]), "");
+});
+
+test("J item 1: a page served with a sandbox policy (top frame origin null): its own selection is the cue", () => {
+  let top: ProbeAnswer | null = null;
+  withDom(body, { text: "Selected on a sandboxed page.", anchor: body }, () => (top = pageSelectionProbe()), { location: "null", self: "null" });
+  assert.deepEqual(top, { origin: "null", text: "Selected on a sandboxed page." });
+  assert.equal(pickFrameSelection([{ frameId: 0, result: top }]), "Selected on a sandboxed page.");
+  assert.equal(pickFrameSelection([at(4, "framed", "null"), at(0, "top", "null")]), "top");
+});
+
+test("J item 1: with an opaque top frame, no child frame counts", () => {
+  // No selection on top; a child with the same opaque origin and a selection: rejected.
+  assert.equal(pickFrameSelection([at(0, "", "null"), at(4, "opaque child", "null")]), "");
+  // No selection on top; a child on a real origin with a selection: rejected.
+  assert.equal(pickFrameSelection([at(0, "", "null"), at(4, "real child")]), "");
+  assert.equal(pickFrameSelection([at(0, "", "null"), at(4, "the bar's page", "http://127.0.0.1:8641")]), "");
 });

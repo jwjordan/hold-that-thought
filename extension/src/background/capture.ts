@@ -19,8 +19,9 @@ export interface ProbeAnswer {
 /**
  * Runs inside the page via chrome.scripting.executeScript, so it must stay self-contained (no outer references).
  * Returns the frame's effective origin (self.origin: an about:blank or srcdoc frame inherits its parent's, where
- * location.origin reads "null"; a sandboxed frame's stays "null") with the selected text, or with "" when there is
- * none or it touches a password field.
+ * location.origin reads "null"; a frame sandboxed without allow-same-origin has the opaque origin "null", while one
+ * with allow-same-origin keeps its own) with the selected text, or with "" when there is none or it touches a
+ * password field.
  */
 export function pageSelectionProbe(): ProbeAnswer {
   const origin = String(self.origin);
@@ -63,29 +64,36 @@ export interface FrameResult {
   result?: unknown;
 }
 
-/** A probe answer with a readable origin (not the opaque "null"), else null. */
+/** A well-formed probe answer (string origin and text), else null. */
 function answerOf(value: unknown): ProbeAnswer | null {
   if (typeof value !== "object" || value === null) return null;
   const { origin, text } = value as Record<string, unknown>;
-  if (typeof origin !== "string" || origin === "" || origin === "null" || typeof text !== "string") return null;
+  if (typeof origin !== "string" || typeof text !== "string") return null;
   return { origin, text };
 }
 
+/** The opaque origin ("null"), or no origin at all. */
+const opaque = (origin: string): boolean => origin === "" || origin === "null";
+
 /**
- * The selection among the probe's per-frame answers. Only frames on the top frame's (frameId 0) origin count: Chrome
- * also injects into frames on any origin the extension holds a host permission for, and those never supply the cue.
- * Among them: the top frame's selection when it has one, else the first frame's that has one, else "". Null when the
- * top frame gave no answer with a readable origin.
+ * The selection among the probe's per-frame answers. The top frame's (frameId 0) own answer always counts, whatever
+ * its origin (a page served with a sandbox policy has the opaque origin "null" in the top frame too). A child frame
+ * counts only when it and the top frame have the same origin and neither is opaque: Chrome also injects into frames
+ * on any origin the extension holds a host permission for, and those never supply the cue. Among them: the top
+ * frame's selection when it has one, else the first child frame's that has one, else "". Null when the top frame
+ * gave no answer.
  */
 export function pickFrameSelection(results: readonly FrameResult[]): string | null {
   const top = results.map((r) => (r.frameId === 0 ? answerOf(r.result) : null)).find((a) => a !== null) ?? null;
   if (top === null) return null;
-  const texts = results
-    .map((r) => ({ frameId: r.frameId, answer: answerOf(r.result) }))
-    .filter((r): r is { frameId: number | undefined; answer: ProbeAnswer } => r.answer !== null && r.answer.origin === top.origin);
-  const found = (r: { answer: ProbeAnswer }): boolean => r.answer.text.trim() !== "";
-  const chosen = texts.find((r) => r.frameId === 0 && found(r)) ?? texts.find(found);
-  return chosen === undefined ? "" : chosen.answer.text;
+  const found = (a: ProbeAnswer): boolean => a.text.trim() !== "";
+  if (found(top)) return top.text;
+  if (opaque(top.origin)) return "";
+  const child = results
+    .filter((r) => r.frameId !== 0)
+    .map((r) => answerOf(r.result))
+    .find((a): a is ProbeAnswer => a !== null && !opaque(a.origin) && a.origin === top.origin && found(a));
+  return child === undefined ? "" : child.text;
 }
 
 /**

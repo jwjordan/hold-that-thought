@@ -1,7 +1,8 @@
 # Companion in a real browser: run record
 
 - Date: 2026-12-05 (scenarios 16 and 17 added, then scenario 17 extended with a cross-origin frame the extension
-  holds a host permission for, then with a `srcdoc` frame; the run before was on 2026-12-03).
+  holds a host permission for, then with a `srcdoc` frame, then with a page served with a sandbox policy; the run
+  before was on 2026-12-03).
 - Browser: Playwright's Chromium (Chrome for Testing) 156.0.8078.4, build `chromium-1248`, new headless mode
   (`channel: "chromium"`). Playwright 1.64.1. Node 24.
 - Bar: the bar app on the BUSY Bar Emulator at `http://127.0.0.1:8641`, firmware 1.5.1.
@@ -16,7 +17,8 @@
   on `http://[::1]:<other port>`, used only as scenario 17a's cross-origin frame: neither the grant nor a host
   permission reaches that origin. Scenario 17b embeds the fixture server again as `http://127.0.0.1:<port>`, an
   origin the test copy's host permission `http://127.0.0.1/*` does reach, so Chrome injects the probe there too.
-  Scenario 17c uses `srcdoc.html`, whose frame is a `srcdoc` document on the page's own origin.
+  Scenario 17c uses `srcdoc.html`, whose frame is a `srcdoc` document on the page's own origin. Scenario 17d uses
+  `sandboxed.html`, the only fixture the server sends with `Content-Security-Policy: sandbox allow-scripts`.
 - Script: `e2e/extension/run.mjs` (see `e2e/extension/README.md`).
 
 ## How capture was triggered
@@ -55,7 +57,7 @@
 | 14 | Cyrillic selection: bar cue equals the expected transliteration; Chinese selection: bar cue equals the page title, popup keeps the Chinese text | pass (fact below) | |
 | 15 | Hosts contacted (the worker's `fetch` is wrapped again whenever a new worker appears); covers scenarios 1 to 14 | pass | |
 | 16 | Fragment route: (a) capture on `page.html?s=16#a`, the same tab changed to `#b`, Start: a new tab opens at `...#a`, the source tab stays on `#b` and is not active, bar result `reopened`; (b) capture on `...#a`, another tab made active, Start: the same tab is active again, no tab created | pass | (b) Start to tab active: 46 ms |
-| 17 | Frames: (a) a sentence selected inside `inner.html` embedded same-origin in `frame.html` (which also embeds a frame on `[::1]`): the cue is that sentence in the popup and on the bar; (b) the same sentence selected inside `inner.html` embedded from `http://127.0.0.1:<port>` (an origin the test copy holds a host permission for), nothing selected in the top frame: the probe reached that frame, and the cue is the page title `Framed notes` in the popup and on the bar; (c) a sentence selected inside the `srcdoc` frame of `srcdoc.html`, nothing selected in the top frame: the cue is that sentence in the popup and on the bar | pass (fact below) | |
+| 17 | Frames: (a) a sentence selected inside `inner.html` embedded same-origin in `frame.html` (which also embeds a frame on `[::1]`): the cue is that sentence in the popup and on the bar; (b) the same sentence selected inside `inner.html` embedded from `http://127.0.0.1:<port>` (an origin the test copy holds a host permission for), nothing selected in the top frame: the probe reached that frame, and the cue is the page title `Framed notes` in the popup and on the bar; (c) a sentence selected inside the `srcdoc` frame of `srcdoc.html`, nothing selected in the top frame: the cue is that sentence in the popup and on the bar; (d) a sentence selected on `sandboxed.html`, served with `Content-Security-Policy: sandbox allow-scripts`: the cue is that sentence in the popup and on the bar | pass (fact below) | |
 
 Every scenario fails when an error was seen: a `console.error` from the service worker or the popup, an uncaught
 exception or unhandled rejection in the worker (listeners added when the script instruments it), or an uncaught
@@ -94,7 +96,12 @@ exception in the popup (`pageerror`). None was seen in this run. What the run ca
   `self.origin` was `http://localhost:<port>`, the page's own. The companion's code follows this: the probe returns
   its frame's effective origin (`self.origin`) with the text, and only frames on the top frame's origin count (the
   top frame's selection, else the first such frame's); 17b's cue was the page title, and 17c's was the sentence in
-  the `srcdoc` frame. A sandboxed frame's effective origin is `null`, so it never counts. The fallback to a top-frame call when the all-frames call throws was not triggered
+  the `srcdoc` frame. A child frame whose effective origin is opaque (`null`), such as one sandboxed without
+  `allow-same-origin`, never counts; a frame with `sandbox="allow-same-origin"` keeps its parent's origin and does
+  count. In 17d the page itself was served with `Content-Security-Policy: sandbox allow-scripts`: the call returned
+  frame 0 only, with `location.origin` `http://localhost:<port>`, `self.origin` `null` and the selected sentence.
+  The top frame's own answer always counts, whatever its origin, so 17d's cue was the sentence; when the top frame's
+  origin is opaque, no child frame counts. The fallback to a top-frame call when the all-frames call throws was not triggered
   in this run.
 
 ## Other facts recorded
@@ -118,7 +125,8 @@ exception in the popup (`pageerror`). None was seen in this run. What the run ca
 ## Defects
 
 None found by this run. Scenarios 16 and 17 check fixes made before it (fragment routes, selections in frames,
-frames on other origins ignored, selections in `srcdoc` frames).
+frames on other origins ignored, selections in `srcdoc` frames, a selection on a page served with a sandbox
+policy).
 Three findings are not defects:
 
 - The popup offers Hold this page only when nothing is held. A second capture (Keep or Replace) and a capture

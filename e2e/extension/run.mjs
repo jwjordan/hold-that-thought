@@ -65,7 +65,10 @@ const serveFixture = (req, res) => {
     res.writeHead(404).end();
     return;
   }
-  res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
+  const headers = { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" };
+  // Scenario 17d: this page alone is served with a sandbox policy, so its top frame has the opaque origin "null".
+  if (name === "sandboxed.html") headers["content-security-policy"] = "sandbox allow-scripts";
+  res.writeHead(200, headers);
   res.end(readFileSync(file));
 };
 const server = http.createServer(serveFixture);
@@ -802,7 +805,7 @@ await scenario("16 another fragment is another place", async () => {
   };
 });
 
-await scenario("17 selections in frames: a same-origin (or srcdoc) frame's is the cue, a cross-origin frame's never is", async () => {
+await scenario("17 selections in frames: a same-origin (or srcdoc) frame's is the cue, a cross-origin frame's never is, a sandboxed page's own is", async () => {
   const FRAMED = "Ask Priya for the signed Q3 contract.";
   // What the all-frames call itself returns on a tab, with the grant the popup gave.
   const allFrames = (tabId) =>
@@ -883,15 +886,45 @@ await scenario("17 selections in frames: a same-origin (or srcdoc) frame's is th
   await closePopups();
   await reset(r);
   await r.close();
+  // d) a page served with "Content-Security-Policy: sandbox allow-scripts": the top frame's origin is "null", and its
+  // own selection must still be the cue.
+  const SANDBOXED = "Call Dana about the delayed shipment.";
+  const d = await newPage("/sandboxed.html?s=17d");
+  await d.waitForSelector("#target");
+  await d.bringToFront();
+  await d.locator("#target").selectText();
+  const pop4 = await capture(d);
+  await pop4.waitForSelector("#held:not([hidden])");
+  const th4 = (await state()).thought;
+  const cueShown4 = await pop4.textContent("#cue");
+  const onBar4 = await heldOnBar(th4.thoughtId);
+  const ib4 = await inbox();
+  const probe4 = await sw(async (tabId) => {
+    try {
+      const x = await chrome.scripting.executeScript({
+        target: { tabId, allFrames: true },
+        func: () => ({ location: location.origin, self: self.origin, text: String(getSelection()) }),
+      });
+      return { threw: false, frames: x.map((f) => ({ frameId: f.frameId, result: f.result })) };
+    } catch (e) {
+      return { threw: true, error: String(e?.message ?? e) };
+    }
+  }, th4.tabId);
+  facts.allFramesSandboxed = probe4;
+  await closePopups();
+  await reset(d);
+  await d.close();
   return {
     ok:
       cueShown === FRAMED && th.cue === FRAMED && onBar !== null && ib.doc?.thought?.cue === FRAMED &&
       reached && cueShown2 === "Framed notes" && th2.cue === "Framed notes" && onBar2 !== null && ib2.doc?.thought?.cue === "Framed notes" &&
-      cueShown3 === INLINE && th3.cue === INLINE && onBar3 !== null && ib3.doc?.thought?.cue === INLINE,
+      cueShown3 === INLINE && th3.cue === INLINE && onBar3 !== null && ib3.doc?.thought?.cue === INLINE &&
+      cueShown4 === SANDBOXED && th4.cue === SANDBOXED && onBar4 !== null && ib4.doc?.thought?.cue === SANDBOXED,
     detail:
       `a) popup cue "${cueShown}"; bar cue "${ib.doc?.thought?.cue}"; all-frames call (same-origin and [::1] frames): ${redact(probe)}; ` +
       `b) selection in the 127.0.0.1 frame: probe reached it: ${reached}; popup cue "${cueShown2}"; bar cue "${ib2.doc?.thought?.cue}"; all-frames call: ${redact(probe2)}; ` +
-      `c) selection in a srcdoc frame: popup cue "${cueShown3}"; bar cue "${ib3.doc?.thought?.cue}"; all-frames call (origins): ${redact(probe3)}`,
+      `c) selection in a srcdoc frame: popup cue "${cueShown3}"; bar cue "${ib3.doc?.thought?.cue}"; all-frames call (origins): ${redact(probe3)}; ` +
+      `d) selection on a page served with a sandbox policy: popup cue "${cueShown4}"; bar cue "${ib4.doc?.thought?.cue}"; all-frames call (origins): ${redact(probe4)}`,
   };
 });
 

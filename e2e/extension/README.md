@@ -14,7 +14,9 @@ screenshots deliberately, run with `HTT_SHOTS=docs/screens` from the repository 
 `[::1]` for the cross-origin frame of scenario 17a (an origin the extension has no grant or permission for).
 Scenario 17b embeds the `localhost` server as `127.0.0.1`, which the test copy's host permission reaches, and checks
 that a selection there does not become the cue (the page title does). Scenario 17c selects a sentence inside the
-`srcdoc` frame of `srcdoc.html` and checks that it becomes the cue.
+`srcdoc` frame of `srcdoc.html` and checks that it becomes the cue. Scenario 17d selects a sentence on
+`sandboxed.html`, which the fixture server alone sends with `Content-Security-Policy: sandbox allow-scripts` (its top
+frame's origin is opaque), and checks that the sentence becomes the cue.
 Each scenario asserts what its line in `docs/extension-run.md` says, and fails on a worker or popup error.
 Requests have a 5 s timeout and `busy-cli` and the build a 30 s one; the temporary folder is removed on every exit.
 It stops and starts the bar app (scenario 8) and writes the bar's `inbox.json`; it exits non-zero when a scenario fails.
