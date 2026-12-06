@@ -1,0 +1,213 @@
+:root {
+  --paper: #f5f3ed;
+  --card: #fffdf7;
+  --ink: #19302a;
+  --muted: #4e615a;
+  --primary: #163f34;
+  --primary-ink: #ffffff;
+  --amber: #ffb000;
+  --line: #c3cfc2;
+  --focus: #163f34;
+  color-scheme: light dark;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: #111c18;
+    --card: #19302a;
+    --ink: #f5f3ed;
+    --muted: #b9c6bd;
+    --primary: #ffb000;
+    --primary-ink: #111c18;
+    --line: #3a5249;
+    --focus: #ffb000;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+}
+
+body {
+  width: 340px;
+  padding: 12px;
+  background: var(--paper);
+  color: var(--ink);
+  font: 14px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+p {
+  margin: 0 0 6px;
+}
+
+.card {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 14px;
+}
+
+.status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.status.second {
+  margin-top: 10px;
+}
+
+.marker {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  background: var(--amber);
+  flex: none;
+}
+
+.marker.idle {
+  background: transparent;
+  border: 2px solid var(--line);
+}
+
+.cue {
+  font-size: 19px;
+  line-height: 1.3;
+  font-weight: 600;
+  margin: 4px 0 8px;
+  white-space: pre-wrap;
+}
+
+.cue.second {
+  font-size: 17px;
+}
+
+.meta {
+  font-size: 13px;
+  color: var(--muted);
+  margin: 0 0 2px;
+}
+
+.link {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+}
+
+.hint,
+.muted {
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+button {
+  font: inherit;
+  font-weight: 600;
+  padding: 7px 14px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+button.primary {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: var(--primary-ink);
+}
+
+button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+a {
+  color: inherit;
+  font-weight: 600;
+}
+
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+summary:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.notices:empty {
+  display: none;
+}
+
+.notices {
+  margin-top: 10px;
+  font-size: 13px;
+}
+
+.notices p {
+  margin: 0;
+  padding: 6px 8px;
+  border-left: 3px solid var(--amber);
+}
+
+.settings {
+  margin-top: 10px;
+  padding: 0 2px;
+}
+
+.settings summary {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted);
+  padding: 4px 0;
+  border-radius: 4px;
+}
+
+.settings form {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 6px;
+}
+
+label {
+  font-size: 13px;
+  font-weight: 600;
+  margin-top: 4px;
+}
+
+input {
+  font: inherit;
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--card);
+  color: var(--ink);
+}
+
+[hidden] {
+  display: none !important;
+}

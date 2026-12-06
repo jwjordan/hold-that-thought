@@ -27,6 +27,6 @@
     "erasableSyntaxOnly": true,
     "noFallthroughCasesInSwitch": true
   },
-  /* The app, and the platform it builds against. */
+  /* The app, and the platform it builds against. The tests use tsconfig.test.json, which adds Node. */
   "include": ["./src", "./shared", "./types"]
 }

@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Inline editor</title>
+  </head>
+  <body>
+    <h1>Notes with an inline editor</h1>
+    <p>The page around the frame.</p>
+    <!-- A srcdoc frame: location.origin reads "null" inside it, but its effective origin (self.origin) is this page's. -->
+    <iframe
+      id="inline"
+      title="Inline editor frame"
+      srcdoc="<!doctype html><html><body><p id='framed'>Send Marco the revised venue budget.</p></body></html>"
+    ></iframe>
+  </body>
+</html>

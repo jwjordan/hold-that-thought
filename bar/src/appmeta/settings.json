@@ -1,0 +1,34 @@
+{
+  "format_version": 1,
+  "version": 1,
+  "fields": {
+    "held_label": {
+      "label": "Label while held",
+      "description": "What the room sees on the front while you are interrupted.",
+      "type": "enum",
+      "default": "IN CHAT",
+      "options": [
+        { "value": "IN CHAT", "label": "IN CHAT" },
+        { "value": "BUSY", "label": "BUSY" },
+        { "value": "ONE SEC", "label": "ONE SEC" },
+        { "value": "BACK SOON", "label": "BACK SOON" }
+      ]
+    },
+    "idle_label": {
+      "label": "Label when idle",
+      "description": "What the room sees on the front when nothing is held. Off leaves the front blank.",
+      "type": "enum",
+      "default": "FOCUS",
+      "options": [
+        { "value": "FOCUS", "label": "FOCUS" },
+        { "value": "FREE", "label": "FREE" },
+        { "value": "HELLO", "label": "HELLO" },
+        { "value": "off", "label": "Off" }
+      ]
+    },
+    "activity_1": { "label": "Activity 1", "type": "string", "default": "Deep work", "max_length": 20 },
+    "activity_2": { "label": "Activity 2", "type": "string", "default": "Email", "max_length": 20 },
+    "activity_3": { "label": "Activity 3", "type": "string", "default": "Review", "max_length": 20 },
+    "activity_4": { "label": "Activity 4", "type": "string", "default": "Planning", "max_length": 20 }
+  }
+}
